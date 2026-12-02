@@ -12,6 +12,13 @@ shared = app / 'Contents/SharedSupport'
 for bundle in (app, app/'Contents/Helpers/RimeVoice.app'):
     info = plistlib.load(open(bundle/'Contents/Info.plist', 'rb'))
     assert isinstance(info.get('NSMicrophoneUsageDescription'), str) and info['NSMicrophoneUsageDescription'].strip(), f'Missing microphone purpose string: {bundle}'
+info = plistlib.load(open(app/'Contents/Info.plist', 'rb'))
+assert 'ComponentInputModeDict' not in info, 'single-source build must not expose Hans/Hant input modes'
+assert info.get('TISInputSourceID') == 'im.rime.inputmethod.Squirrel'
+assert info.get('TISIntendedLanguage') == 'zh-Hans', 'single source must be grouped as Simplified Chinese'
+assert info.get('tsInputMethodIconFileKey') == 'rime.pdf'
+assert {'Latn', 'Hans', 'Hant'} <= set(info.get('tsInputMethodCharacterRepertoireKey', [])), \
+    'Latn is required for macOS to treat the single source as ASCII-capable'
 print('PASS: both the input method and microphone helper have microphone permission descriptions')
 with tempfile.TemporaryDirectory(prefix='rime-release-') as tmp:
     root = Path(tmp)
@@ -69,15 +76,26 @@ allowed={'provider','doubaoResource','doubaoAuthMode','shortcut','mixedSpacing',
 values=plistlib.load(open(app/'Contents/Resources/VoiceDefaults.plist','rb'))
 assert values.keys() <= allowed
 local = plistlib.load(open(app/'Contents/Resources/LocalBuild.plist', 'rb'))
+assert local.get('CloudPinyinVersion') == '10'
+assert local.get('CloudHistoryEditorVersion') == 3
 assert local.get('SlashPaletteVersion') == 1
 assert local.get('SlashPaletteNonactivating') is True
 assert local.get('SlashSymbolCount') == 158
 assert local.get('GIFSearchVersion') == 1
 assert local.get('GIFClipboardNoAutoPaste') is True
-assert local.get('RimeSyncVersion') == 1
+assert local.get('RimeSyncVersion') == 2
+assert local.get('RimeSyncPreservesSessionState') is True
 assert local.get('RimeSyncProvider') == 'AliyunOSSv1'
 assert local.get('RimeSyncAuto') is True
 assert local.get('RimeSyncUserDB') == 'RimeSyncSnapshots'
+assert local.get('ParentSourceRecoveryVersion') == 4
+assert local.get('InstallerPreservesEnabledInputSources') is True
+assert local.get('RestoresOnlySameInputSource') is True
+assert local.get('SingleInputSource') is True
+assert local.get('ASCIIInputSource') is True
+assert local.get('SecureInputOwnerScoped') is True
+assert local.get('LockScreenSourceRestore') is True
+assert local.get('SecureInputSourceRestore') is True
 assert (shared/'luna_pinyin_simp.custom.yaml').exists()
 frost = (shared/'rime_frost.custom.yaml').read_text()
 assert '"punctuator/symbols/+"' in frost

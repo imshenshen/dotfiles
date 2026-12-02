@@ -14,6 +14,7 @@ enum RimeSyncError: LocalizedError {
   case fileChanged
   case tooLarge
   case cancelled
+  case inputBusy
 
   var errorDescription: String? {
     switch self {
@@ -27,6 +28,7 @@ enum RimeSyncError: LocalizedError {
     case .decryption: return "无法解密远端词库；如果更换过 OSS 凭证，请重新初始化同步。"
     case .fileChanged: return "本地词库在同步过程中被修改，已保留本地内容，请重试。"
     case .tooLarge: return "词库同步数据超过大小限制。"
+    case .inputBusy: return "正在输入或维护，稍后重试学习词库同步。"
     case .cancelled: return "词库同步已取消。"
     }
   }

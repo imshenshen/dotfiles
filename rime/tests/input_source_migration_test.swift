@@ -44,6 +44,67 @@ final class MemoryDefaults: UserDefaults {
     try Data().write(to: badDirectory)
     let unwritable = MemoryDefaults(original)
     precondition(!SquirrelInstaller.retireLegacyDuplicate(defaults: unwritable, enabledModeIDs: [id,id], backupURL: badDirectory.appendingPathComponent("backup.plist")) && unwritable.writes == 0)
+    typealias Owner = SecureInputPolicy.Owner
+    precondition(!SecureInputPolicy.applies(secure: false, owner: nil, clientBundleID: "com.apple.TextEdit"))
+    // Unknown owners and helper processes (WebContent, XPC) stay conservative.
+    precondition(SecureInputPolicy.applies(secure: true, owner: nil, clientBundleID: "com.apple.TextEdit"))
+    precondition(SecureInputPolicy.applies(secure: true, owner: Owner(isRegularApp: false, isActive: false, bundleID: "com.apple.WebKit.WebContent"), clientBundleID: "com.apple.Safari"))
+    // The active app or the client's own app (1Password Quick Access panel) owns a real password field.
+    precondition(SecureInputPolicy.applies(secure: true, owner: Owner(isRegularApp: true, isActive: true, bundleID: "com.google.Chrome"), clientBundleID: "com.google.Chrome"))
+    precondition(SecureInputPolicy.applies(secure: true, owner: Owner(isRegularApp: true, isActive: false, bundleID: "com.1password.1password"), clientBundleID: "com.1password.1password"))
+    // A background app that leaked Secure Event Input must not force ASCII elsewhere.
+    precondition(!SecureInputPolicy.applies(secure: true, owner: Owner(isRegularApp: true, isActive: false, bundleID: "com.googlecode.iterm2"), clientBundleID: "com.apple.TextEdit"))
+    precondition(!SecureInputPolicy.applies(secure: true, owner: Owner(isRegularApp: true, isActive: false, bundleID: "com.example.leaky"), clientBundleID: nil))
+    print("PASS: secure-input ownership policy")
+    let t0 = Date(timeIntervalSince1970: 1000)
+    let sq = "im.rime.inputmethod.Squirrel", us = "com.apple.keylayout.US"
+    // loginwindow switching to U.S. just before the lock notification is ignored.
+    precondition(LockScreenSourcePolicy.sourceBeforeLock(history: [(sq, t0), (us, t0.addingTimeInterval(59.5))], lockedAt: t0.addingTimeInterval(60)) == sq)
+    // A user who chose U.S. well before locking is not moved back.
+    precondition(LockScreenSourcePolicy.sourceBeforeLock(history: [(sq, t0), (us, t0.addingTimeInterval(30))], lockedAt: t0.addingTimeInterval(60)) == us)
+    precondition(LockScreenSourcePolicy.sourceBeforeLock(history: [(us, t0.addingTimeInterval(59.9))], lockedAt: t0.addingTimeInterval(60)) == us)
+    precondition(LockScreenSourcePolicy.shouldRestore(preLock: sq, current: us, target: sq))
+    precondition(!LockScreenSourcePolicy.shouldRestore(preLock: us, current: us, target: sq))
+    precondition(!LockScreenSourcePolicy.shouldRestore(preLock: sq, current: sq, target: sq))
+    print("PASS: lock-screen source restoration policy")
+    typealias SecureContext = SecureInputSourcePolicy.Context
+    let abcID = "com.apple.keylayout.ABC"
+    // A password field owned by the frontmost app forced ABC: wait.
+    precondition(!SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: abcID, target: sq,
+      context: SecureContext(secure: true, ownerPID: 42, ownerActive: true, frontmostPID: 42)))
+    // The user moved to another app while the owner still leaks secure input.
+    precondition(SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: abcID, target: sq,
+      context: SecureContext(secure: true, ownerPID: 42, ownerActive: false, frontmostPID: 7)))
+    // Same owner PID but not reported active: the frontmost PID decides.
+    precondition(!SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: abcID, target: sq,
+      context: SecureContext(secure: true, ownerPID: 42, ownerActive: false, frontmostPID: 42)))
+    // Secure input ended normally.
+    precondition(SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: abcID, target: sq,
+      context: SecureContext(secure: false, ownerPID: nil, ownerActive: false, frontmostPID: 7)))
+    // Unknown owner: do not wait forever.
+    precondition(SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: abcID, target: sq,
+      context: SecureContext(secure: true, ownerPID: nil, ownerActive: false, frontmostPID: 7)))
+    // Only restore when Squirrel was the source before the secure switch.
+    precondition(!SecureInputSourcePolicy.shouldRestore(
+      preSecure: us, current: abcID, target: sq,
+      context: SecureContext(secure: false, ownerPID: nil, ownerActive: false, frontmostPID: 7)))
+    // Already back on Squirrel.
+    precondition(!SecureInputSourcePolicy.shouldRestore(
+      preSecure: sq, current: sq, target: sq,
+      context: SecureContext(secure: true, ownerPID: 42, ownerActive: true, frontmostPID: 42)))
+    // Only a secure owner that is frontmost starts an episode; background leaks do not.
+    precondition(SecureInputSourcePolicy.triggeredBySecureOwner(
+      owner: Owner(isRegularApp: true, isActive: false, bundleID: "com.1password.1password", pid: 42), frontmostPID: 42))
+    precondition(!SecureInputSourcePolicy.triggeredBySecureOwner(
+      owner: Owner(isRegularApp: true, isActive: false, bundleID: "com.1password.1password", pid: 42), frontmostPID: 7))
+    precondition(!SecureInputSourcePolicy.triggeredBySecureOwner(
+      owner: Owner(isRegularApp: true, isActive: true, bundleID: "com.example"), frontmostPID: 7))
+    print("PASS: secure-input source restoration policy")
     print("PASS: duplicate-only legacy migration, private backup, sole-source/other-source preservation, idempotence, ambiguous-state refusal and failure rollback")
   }
 }

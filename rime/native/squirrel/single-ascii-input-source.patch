@@ -1,0 +1,698 @@
+--- a/resources/Info.plist
++++ b/resources/Info.plist
+@@ -6,6 +6,16 @@
+ 	<string>采集语音转为文字；Apple 模式在本机识别，选择豆包模式时发送至火山引擎语音接口。</string>
+ 	<key>TISInputSourceID</key>
+ 	<string>im.rime.inputmethod.Squirrel</string>
++	<key>TISIntendedLanguage</key>
++	<string>zh-Hans</string>
++	<key>tsInputMethodCharacterRepertoireKey</key>
++	<array>
++		<string>Latn</string>
++		<string>Hans</string>
++		<string>Hant</string>
++	</array>
++	<key>tsInputMethodIconFileKey</key>
++	<string>rime.pdf</string>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>English</string>
+ 	<key>CFBundleExecutable</key>
+@@ -24,73 +34,6 @@
+ 	<string>????</string>
+ 	<key>CFBundleVersion</key>
+ 	<string>$(CURRENT_PROJECT_VERSION)</string>
+-	<key>ComponentInputModeDict</key>
+-	<dict>
+-		<key>tsInputModeListKey</key>
+-		<dict>
+-			<key>im.rime.inputmethod.Squirrel.Hans</key>
+-			<dict>
+-				<key>TISInputSourceID</key>
+-				<string>im.rime.inputmethod.Squirrel.Hans</string>
+-				<key>TISIntendedLanguage</key>
+-				<string>zh-Hans</string>
+-				<key>tsInputModeAlternateMenuIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModeCharacterRepertoireKey</key>
+-				<array>
+-					<string>Hans</string>
+-					<string>Hant</string>
+-				</array>
+-				<key>tsInputModeDefaultStateKey</key>
+-				<true/>
+-				<key>tsInputModeIsVisibleKey</key>
+-				<true/>
+-				<key>tsInputModeKeyEquivalentModifiersKey</key>
+-				<integer>4608</integer>
+-				<key>tsInputModeMenuIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModePaletteIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModePrimaryInScriptKey</key>
+-				<true/>
+-				<key>tsInputModeScriptKey</key>
+-				<string>smUnicodeScript</string>
+-			</dict>
+-			<key>im.rime.inputmethod.Squirrel.Hant</key>
+-			<dict>
+-				<key>TISInputSourceID</key>
+-				<string>im.rime.inputmethod.Squirrel.Hant</string>
+-				<key>TISIntendedLanguage</key>
+-				<string>zh-Hant</string>
+-				<key>tsInputModeAlternateMenuIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModeCharacterRepertoireKey</key>
+-				<array>
+-					<string>Hant</string>
+-					<string>Hans</string>
+-				</array>
+-				<key>tsInputModeDefaultStateKey</key>
+-				<false/>
+-				<key>tsInputModeIsVisibleKey</key>
+-				<true/>
+-				<key>tsInputModeKeyEquivalentModifiersKey</key>
+-				<integer>4608</integer>
+-				<key>tsInputModeMenuIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModePaletteIconFileKey</key>
+-				<string>rime.pdf</string>
+-				<key>tsInputModePrimaryInScriptKey</key>
+-				<true/>
+-				<key>tsInputModeScriptKey</key>
+-				<string>smUnicodeScript</string>
+-			</dict>
+-		</dict>
+-		<key>tsVisibleInputModeOrderedArrayKey</key>
+-		<array>
+-			<string>im.rime.inputmethod.Squirrel.Hans</string>
+-			<string>im.rime.inputmethod.Squirrel.Hant</string>
+-		</array>
+-	</dict>
+ 	<key>InputMethodConnectionName</key>
+ 	<string>Squirrel_Connection</string>
+ 	<key>InputMethodServerControllerClass</key>
+--- a/sources/InputSource.swift
++++ b/sources/InputSource.swift
+@@ -5,18 +5,19 @@
+ //  Created by Leo Liu on 5/10/24.
+ //
+ 
++import AppKit
++import Carbon
+ import Foundation
+ import InputMethodKit
++import os
+ 
+ final class SquirrelInstaller {
+-  enum InputMode: String, CaseIterable {
+-    static let primary = Self.hans
+-    case hans = "im.rime.inputmethod.Squirrel.Hans"
+-    case hant = "im.rime.inputmethod.Squirrel.Hant"
+-  }
++  static let sourceID = "im.rime.inputmethod.Squirrel"
++  // The 1.x input method exposed separate Hans/Hant input modes. Keep their
++  // IDs only for migrating old enabled records to the single source.
++  static let legacyModeIDs = [sourceID + ".Hans", sourceID + ".Hant"]
+   private lazy var inputSources: [String: TISInputSource] = {
+     var inputSources = [String: TISInputSource]()
+-    var matchingSources = [InputMode: TISInputSource]()
+     let sourceList = TISCreateInputSourceList(nil, true).takeRetainedValue() as! [TISInputSource]
+     for inputSource in sourceList {
+       let sourceIDRef = TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceID)
+@@ -26,25 +27,24 @@
+     return inputSources
+   }()
+ 
+-  func enabledModes() -> [InputMode] {
+-    var enabledModes = Set<InputMode>()
+-    for (mode, inputSource) in getInputSource(modes: InputMode.allCases) {
+-      if let enabled = getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled), enabled {
+-        enabledModes.insert(mode)
+-      }
+-      if enabledModes.count == InputMode.allCases.count {
+-        break
+-      }
++  func enabled() -> Bool {
++    guard let source = inputSources[Self.sourceID] else { return false }
++    return getBool(for: source, key: kTISPropertyInputSourceIsEnabled) ?? false
++  }
++
++  func enabledSourceIDs() -> [String] {
++    ([Self.sourceID] + Self.legacyModeIDs).filter { id in
++      guard let source = inputSources[id] else { return false }
++      return getBool(for: source, key: kTISPropertyInputSourceIsEnabled) ?? false
+     }
+-    return Array(enabledModes)
+   }
+ 
+   // Earlier custom installers appended this exact legacy record. Only
+   // retire it when another enabled native mode exists; never remove a sole mode.
+   static func sourcesWithoutLegacyDuplicate(_ entries: [[String: Any]], enabledModeIDs: [String]) -> [[String: Any]]? {
+-    let id = InputMode.hans.rawValue
++    let id = legacyModeIDs[0]
+     guard enabledModeIDs.filter({ $0 == id }).count > 1 else { return nil }
+-    let legacy = ["Bundle ID": "im.rime.inputmethod.Squirrel", "Input Mode": id, "InputSourceKind": "Input Mode"]
++    let legacy = ["Bundle ID": sourceID, "Input Mode": id, "InputSourceKind": "Input Mode"]
+     let result = entries.filter { entry in
+       entry.count != legacy.count || !legacy.allSatisfy { entry[$0.key] as? String == $0.value }
+     }
+@@ -61,7 +61,7 @@
+       let sources = TISCreateInputSourceList(nil, false).takeRetainedValue() as! [TISInputSource]
+       ids = sources.compactMap { source in
+         guard let bundle = TISGetInputSourceProperty(source, kTISPropertyBundleID),
+-              Unmanaged<CFString>.fromOpaque(bundle).takeUnretainedValue() as String == "im.rime.inputmethod.Squirrel",
++              Unmanaged<CFString>.fromOpaque(bundle).takeUnretainedValue() as String == sourceID,
+               let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+         return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+       }
+@@ -90,53 +90,46 @@
+   }
+ 
+   func register() {
+-    let enabledInputModes = enabledModes()
+-    if !enabledInputModes.isEmpty {
+-      print("User already registered Squirrel method(s): \(enabledInputModes.map { $0.rawValue })")
++    if enabled() {
++      print("User already registered Squirrel input source")
+       return
+     }
+     TISRegisterInputSource(SquirrelApp.appDir as CFURL)
+     print("Registered input source from \(SquirrelApp.appDir)")
+   }
+ 
+-  func enable(modes: [InputMode] = []) {
+-    let enabledInputModes = enabledModes()
+-    if !enabledInputModes.isEmpty && modes.isEmpty {
+-      print("User already enabled Squirrel method(s): \(enabledInputModes.map { $0.rawValue })")
+-      // Preserve manually enabled input modes.
++  func enable() {
++    guard let source = inputSources[Self.sourceID] else {
++      print("Squirrel input source is not registered yet")
+       return
+     }
+-    let modesToEnable = modes.isEmpty ? [.primary] : modes
+-    for (mode, inputSource) in getInputSource(modes: modesToEnable) {
+-      if let enabled = getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled), !enabled {
+-        let error = TISEnableInputSource(inputSource)
+-        print("Enable \(error == noErr ? "succeeds" : "fails") for input source: \(mode.rawValue)")
+-      }
++    if getBool(for: source, key: kTISPropertyInputSourceIsEnabled) == true {
++      print("User already enabled Squirrel input source")
++      return
+     }
++    let error = TISEnableInputSource(source)
++    print("Enable \(error == noErr ? "succeeds" : "fails") for input source: \(Self.sourceID)")
+   }
+ 
+-  func select(mode: InputMode? = nil) {
+-    let enabledInputModes = enabledModes()
+-    let modeToSelect = mode ?? .primary
+-    if !enabledInputModes.contains(modeToSelect) {
+-      if mode != nil {
+-        enable(modes: [modeToSelect])
+-      } else {
+-        print("Default method not enabled yet: \(modeToSelect.rawValue)")
+-        return
+-      }
++  func select() {
++    guard let source = inputSources[Self.sourceID] else {
++      print("Squirrel input source is not registered")
++      return
+     }
+-    for (mode, inputSource) in getInputSource(modes: [modeToSelect]) {
+-      if let enabled = getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled),
+-         let selectable = getBool(for: inputSource, key: kTISPropertyInputSourceIsSelectCapable),
+-         let selected = getBool(for: inputSource, key: kTISPropertyInputSourceIsSelected),
+-         enabled && selectable && !selected {
+-        let error = TISSelectInputSource(inputSource)
+-        print("Selection \(error == noErr ? "succeeds" : "fails") for input source: \(mode.rawValue)")
+-      } else {
+-        print("Failed to select \(mode.rawValue)")
+-      }
++    guard getBool(for: source, key: kTISPropertyInputSourceIsEnabled) == true else {
++      print("Squirrel input source is not enabled")
++      return
+     }
++    guard getBool(for: source, key: kTISPropertyInputSourceIsSelectCapable) == true else {
++      print("Squirrel input source is not selectable")
++      return
++    }
++    if getBool(for: source, key: kTISPropertyInputSourceIsSelected) == true {
++      print("Squirrel input source is already selected")
++      return
++    }
++    let error = TISSelectInputSource(source)
++    print("Selection \(error == noErr ? "succeeds" : "fails") for input source: \(Self.sourceID)")
+   }
+ 
+   static func currentInputSourceID() -> String? {
+@@ -145,29 +138,265 @@
+     return unsafeBitCast(idRef, to: CFString?.self) as String?
+   }
+ 
+-  func disable(modes: [InputMode] = []) {
+-    let modesToDisable = modes.isEmpty ? InputMode.allCases : modes
+-    for (mode, inputSource) in getInputSource(modes: modesToDisable) {
+-      if let enabled = getBool(for: inputSource, key: kTISPropertyInputSourceIsEnabled), enabled {
+-        let error = TISDisableInputSource(inputSource)
+-        print("Disable \(error == noErr ? "succeeds" : "fails") for input source: \(mode.rawValue)")
+-      }
++  func disable() {
++    for id in [Self.sourceID] + Self.legacyModeIDs {
++      guard let source = inputSources[id],
++            getBool(for: source, key: kTISPropertyInputSourceIsEnabled) == true else { continue }
++      let error = TISDisableInputSource(source)
++      print("Disable \(error == noErr ? "succeeds" : "fails") for input source: \(id)")
+     }
+   }
+ 
+-  private func getInputSource(modes: [InputMode]) -> [InputMode: TISInputSource] {
+-    var matchingSources = [InputMode: TISInputSource]()
+-    for mode in modes {
+-      if let inputSource = inputSources[mode.rawValue] {
+-        matchingSources[mode] = inputSource
+-      }
+-    }
+-    return matchingSources
+-  }
+-
+   private func getBool(for inputSource: TISInputSource, key: CFString!) -> Bool? {
+     let enabledRef = TISGetInputSourceProperty(inputSource, key)
+     guard let enabled = unsafeBitCast(enabledRef, to: CFBoolean?.self) else { return nil }
+     return CFBooleanGetValue(enabled)
+   }
+ }
++
++// Secure Event Input is a login-session flag, not a per-field one. A background
++// app that leaks it (or a terminal's Secure Keyboard Entry in another window)
++// must not force every app into ASCII. Treat it as a password context unless
++// the owner is a known regular app that is neither active nor the client;
++// unknown owners and helper processes stay conservative.
++enum SecureInputPolicy {
++  struct Owner {
++    var isRegularApp: Bool
++    var isActive: Bool
++    var bundleID: String?
++    var pid: Int32 = 0
++  }
++  static func applies(secure: Bool, owner: Owner?, clientBundleID: String?) -> Bool {
++    guard secure else { return false }
++    guard let owner, owner.isRegularApp else { return true }
++    if owner.isActive { return true }
++    if let client = clientBundleID, !client.isEmpty, owner.bundleID == client { return true }
++    return false
++  }
++  static func currentOwner() -> Owner? {
++    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any],
++          let pid = (info["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, pid > 0,
++          let app = NSRunningApplication(processIdentifier: pid) else { return nil }
++    return Owner(isRegularApp: app.activationPolicy == .regular, isActive: app.isActive,
++                 bundleID: app.bundleIdentifier, pid: pid)
++  }
++  static func appliesToClient(_ clientBundleID: String?) -> Bool {
++    let secure = IsSecureEventInputEnabled()
++    return applies(secure: secure, owner: secure ? currentOwner() : nil, clientBundleID: clientBundleID)
++  }
++}
++
++// loginwindow does not load third-party input methods, so locking the screen
++// switches the session to a system Latin layout (U.S./ABC) and macOS does not
++// always switch back after unlock. Restore Squirrel only when it was the
++// source the user had before the lock; never move a user who chose another one.
++enum LockScreenSourcePolicy {
++  // Changes made within `settle` seconds before the lock notification are
++  // treated as loginwindow's own switch, not the user's choice.
++  static func sourceBeforeLock(history: [(id: String, at: Date)], lockedAt: Date,
++                               settle: TimeInterval = 2) -> String? {
++    history.last { $0.at <= lockedAt.addingTimeInterval(-settle) }?.id ?? history.first?.id
++  }
++  static func shouldRestore(preLock: String?, current: String?, target: String) -> Bool {
++    preLock == target && current != nil && current != target
++  }
++}
++
++// 1Password (Electron/Chromium) and WebKit password fields pin their text
++// document to an ASCII keyboard layout. macOS follows by selecting ABC and
++// does not switch back when the field loses focus. Secure Event Input is a
++// session-wide flag, so the owning app can keep it enabled after the user
++// moves to another app. Restore Squirrel once no secure-input owner is
++// frontmost, the owner exits or secure input ends. While the owner is still
++// frontmost the password field is active, so leave ABC alone; rapid
++// re-switches are counted to avoid fighting the app.
++enum SecureInputSourcePolicy {
++  struct Context {
++    var secure: Bool
++    var ownerPID: Int32?
++    var ownerActive: Bool
++    var frontmostPID: Int32?
++  }
++  static func triggeredBySecureOwner(owner: SecureInputPolicy.Owner, frontmostPID: Int32?) -> Bool {
++    guard owner.pid > 0 else { return false }
++    return owner.isActive || frontmostPID == owner.pid
++  }
++  static func shouldRestore(preSecure: String?, current: String?, target: String,
++                            context: Context) -> Bool {
++    guard preSecure == target, let current, current != target else { return false }
++    guard context.secure else { return true }
++    guard let owner = context.ownerPID, owner > 0 else { return true }
++    if context.ownerActive { return false }
++    if let front = context.frontmostPID, front == owner { return false }
++    return true
++  }
++}
++
++final class InputSourceRestorer: NSObject {
++  static let shared = InputSourceRestorer()
++  private var history: [(id: String, at: Date)] = []
++  private var locked = false
++  private var preLock: String?
++
++  // Secure-input episodes forced by password fields (1Password/Chromium).
++  private var preSecure: String?
++  private var secureStartedAt: Date?
++  private var secureTimer: Timer?
++  private var lastRestoreAt: Date?
++  private var restoreAttempts = 0
++  private static let secureEpisodeTimeout: TimeInterval = 10 * 60
++  private static let rapidRestoreWindow: TimeInterval = 3
++  private static let maxRestoreAttempts = 3
++
++  func start() {
++    if let id = SquirrelInstaller.currentInputSourceID() { history = [(id, Date())] }
++    let center = DistributedNotificationCenter.default()
++    center.addObserver(self, selector: #selector(selectionChanged),
++                       name: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
++                       object: nil, suspensionBehavior: .deliverImmediately)
++    center.addObserver(self, selector: #selector(screenLocked),
++                       name: Notification.Name("com.apple.screenIsLocked"), object: nil,
++                       suspensionBehavior: .deliverImmediately)
++    center.addObserver(self, selector: #selector(screenUnlocked),
++                       name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
++                       suspensionBehavior: .deliverImmediately)
++    // App switches drive the secure-input restore; no polling is needed while
++    // no password field has forced a switch.
++    NSWorkspace.shared.notificationCenter.addObserver(
++      self, selector: #selector(appActivated(_:)),
++      name: NSWorkspace.didActivateApplicationNotification, object: nil)
++  }
++
++  private static let log = Logger(subsystem: "im.rime.inputmethod.Squirrel", category: "InputSource")
++
++  @objc private func selectionChanged() {
++    let id = SquirrelInstaller.currentInputSourceID()
++    // Who switched away from Squirrel is not logged by macOS; record enough
++    // context (frontmost app, lock and secure-input state) to diagnose it.
++    let frontApp = NSWorkspace.shared.frontmostApplication
++    let front = frontApp?.bundleIdentifier ?? "?"
++    let secure = IsSecureEventInputEnabled()
++    let owner = secure ? SecureInputPolicy.currentOwner() : nil
++    Self.log.notice("selected \(id ?? "nil", privacy: .public) front=\(front, privacy: .public) locked=\(self.locked) secure=\(secure) owner=\(owner?.bundleID ?? "-", privacy: .public) pid=\(owner?.pid ?? 0)")
++    guard !locked, let id else { return }
++    let previous = history.last?.id
++    history.append((id, Date()))
++    if history.count > 8 { history.removeFirst(history.count - 8) }
++    if id == SquirrelInstaller.sourceID {
++      finishSecureEpisode()
++      return
++    }
++    // A password field owned by the app that just gained focus forced an
++    // ASCII keyboard layout. Record it so it can be undone after the field
++    // (or the app) is left; a background app that leaks secure input does
++    // not qualify because its owner is not frontmost.
++    if previous == SquirrelInstaller.sourceID, let owner, secure,
++       SecureInputSourcePolicy.triggeredBySecureOwner(owner: owner,
++                                                      frontmostPID: frontApp?.processIdentifier) {
++      beginSecureEpisode(owner: owner)
++    }
++  }
++
++  @objc private func appActivated(_ notification: Notification) {
++    checkSecureRestore()
++  }
++
++  @objc private func screenLocked() {
++    guard !locked else { return }
++    locked = true
++    preLock = LockScreenSourcePolicy.sourceBeforeLock(history: history, lockedAt: Date())
++    Self.log.notice("screen locked; source before lock: \(self.preLock ?? "nil", privacy: .public)")
++  }
++
++  @objc private func screenUnlocked() {
++    locked = false
++    restore(attempt: 0)
++    checkSecureRestore()
++  }
++
++  // MARK: - Secure-input restore
++
++  private func beginSecureEpisode(owner: SecureInputPolicy.Owner) {
++    if let last = lastRestoreAt, Date().timeIntervalSince(last) < Self.rapidRestoreWindow {
++      guard restoreAttempts < Self.maxRestoreAttempts else {
++        Self.log.notice("secure-input restore already retried \(self.restoreAttempts) times; leaving \(owner.bundleID ?? "owner", privacy: .public) alone")
++        return
++      }
++    } else {
++      restoreAttempts = 0
++    }
++    preSecure = SquirrelInstaller.sourceID
++    secureStartedAt = Date()
++    scheduleSecureTimer()
++    Self.log.notice("secure input forced an ASCII source (owner=\(owner.bundleID ?? "?", privacy: .public) pid=\(owner.pid)); will restore Squirrel after it leaves the foreground")
++  }
++
++  private func scheduleSecureTimer() {
++    secureTimer?.invalidate()
++    let timer = Timer(timeInterval: 1, target: self, selector: #selector(secureTick(_:)),
++                      userInfo: nil, repeats: true)
++    RunLoop.main.add(timer, forMode: .common)
++    secureTimer = timer
++  }
++
++  @objc private func secureTick(_ timer: Timer) {
++    checkSecureRestore()
++  }
++
++  private func checkSecureRestore() {
++    guard preSecure == SquirrelInstaller.sourceID, !locked else { return }
++    if let started = secureStartedAt, Date().timeIntervalSince(started) > Self.secureEpisodeTimeout {
++      Self.log.notice("secure-input restore timed out; leaving the current input source alone")
++      finishSecureEpisode()
++      return
++    }
++    let current = SquirrelInstaller.currentInputSourceID()
++    if current == SquirrelInstaller.sourceID {
++      finishSecureEpisode()
++      return
++    }
++    let secure = IsSecureEventInputEnabled()
++    let owner = secure ? SecureInputPolicy.currentOwner() : nil
++    let context = SecureInputSourcePolicy.Context(
++      secure: secure, ownerPID: owner?.pid, ownerActive: owner?.isActive ?? false,
++      frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
++    guard SecureInputSourcePolicy.shouldRestore(preSecure: preSecure, current: current,
++                                                target: SquirrelInstaller.sourceID,
++                                                context: context) else { return }
++    lastRestoreAt = Date()
++    restoreAttempts += 1
++    SquirrelInstaller().select()
++    Self.log.notice("restored Squirrel after secure input (was \(current ?? "nil", privacy: .public), owner=\(owner?.bundleID ?? "-", privacy: .public))")
++    finishSecureEpisode()
++  }
++
++  private func finishSecureEpisode() {
++    secureTimer?.invalidate()
++    secureTimer = nil
++    preSecure = nil
++    secureStartedAt = nil
++  }
++
++  // MARK: - Lock-screen restore
++
++  private func restore(attempt: Int) {
++    // loginwindow may restore or re-switch shortly after unlock; check a few times.
++    DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 1.0 : 0.75)) { [self] in
++      guard !locked else { return }
++      let current = SquirrelInstaller.currentInputSourceID()
++      // Already back on Squirrel (or the user was elsewhere before the lock): done.
++      if current == SquirrelInstaller.sourceID || preLock != SquirrelInstaller.sourceID {
++        preLock = nil
++        return
++      }
++      guard LockScreenSourcePolicy.shouldRestore(preLock: preLock, current: current,
++                                                 target: SquirrelInstaller.sourceID) else {
++        if attempt < 3 { restore(attempt: attempt + 1) } else { preLock = nil }
++        return
++      }
++      SquirrelInstaller().select()
++      Self.log.notice("restored Squirrel after unlock (was \(current ?? "nil", privacy: .public))")
++      if attempt < 3 { restore(attempt: attempt + 1) } else { preLock = nil }
++    }
++  }
++}
+--- a/sources/Main.swift
++++ b/sources/Main.swift
+@@ -60,31 +60,13 @@
+           installer.register()
+           return true
+         case "--enable-input-source":
+-          if args.count > 2 {
+-            let modes = args[2...].map { SquirrelInstaller.InputMode(rawValue: $0) }.compactMap { $0 }
+-            if !modes.isEmpty {
+-              installer.enable(modes: modes)
+-              return true
+-            }
+-          }
+           installer.enable()
+           return true
+         case "--disable-input-source":
+-          if args.count > 2 {
+-            let modes = args[2...].map { SquirrelInstaller.InputMode(rawValue: $0) }.compactMap { $0 }
+-            if !modes.isEmpty {
+-              installer.disable(modes: modes)
+-              return true
+-            }
+-          }
+           installer.disable()
+           return true
+         case "--select-input-source":
+-          if args.count > 2, let mode = SquirrelInstaller.InputMode(rawValue: args[2]) {
+-            installer.select(mode: mode)
+-          } else {
+-            installer.select()
+-          }
++          installer.select()
+           return true
+         case "--build":
+           SquirrelApplicationDelegate.showMessage(msgText: NSLocalizedString("deploy_update", comment: ""))
+@@ -149,6 +131,7 @@
+       let delegate = SquirrelApplicationDelegate()
+       app.delegate = delegate
+       app.setActivationPolicy(.accessory)
++      InputSourceRestorer.shared.start()
+ 
+       // OpenCC uses relative dictionary paths from SharedSupport.
+       FileManager.default.changeCurrentDirectoryPath(main.sharedSupportPath!)
+@@ -191,8 +174,8 @@
+   --rime-sync-settings       open dictionary sync settings
+ Install Squirrel:
+   --install, --register-input-source    register input source
+-  --enable-input-source [source id...]  input source list optional
+-  --disable-input-source [source id...] input source list optional
+-  --select-input-source [source id]     input source optional
++  --enable-input-source                 enable the Squirrel input source
++  --disable-input-source                disable the Squirrel input source
++  --select-input-source                 select the Squirrel input source
+ """
+ }
+--- a/sources/SquirrelInputController.swift
++++ b/sources/SquirrelInputController.swift
+@@ -5,6 +5,7 @@
+ //  Created by Leo Liu on 5/7/24.
+ //
+ 
++import Carbon
+ import InputMethodKit
+ import RimeVoiceBridge
+ 
+@@ -99,6 +100,9 @@
+   private var chordTimer: Timer?
+   private var chordDuration: TimeInterval = 0
+   private var currentApp: String = ""
++  private var secureInputActive = false
++  private var secureInputForcedASCII = false
++  private var secureInputPreviousASCII = false
+ 
+   // swiftlint:disable:next cyclomatic_complexity
+   override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+@@ -121,18 +125,23 @@
+       currentApp = app
+       updateAppOptions()
+     }
++    updateSecureInputMode()
+ 
+     // An open palette owns the keyboard (including modifier-only events), so
+     // its Esc/arrow/query handling cannot be mistaken for a voice shortcut.
+-    if MainActor.assumeIsolated({ slash.handle(event) }) {
++    // Secure fields get plain ASCII keys only: never let a palette, voice
++    // injection or direct-text helper place non-ASCII text into a password.
++    if !secureInputActive, MainActor.assumeIsolated({ slash.handle(event) }) {
+       lastModifiers = modifiers
+       return true
+     }
+-    if MainActor.assumeIsolated({ voice.handle(event) }) {
++    if !secureInputActive, MainActor.assumeIsolated({ voice.handle(event) }) {
+       lastModifiers = modifiers
+       return true
+     }
+-    MainActor.assumeIsolated { directText.beginEvent(event, composing: !preedit.isEmpty) }
++    if !secureInputActive {
++      MainActor.assumeIsolated { directText.beginEvent(event, composing: !preedit.isEmpty) }
++    }
+ 
+     switch event.type {
+     case .flagsChanged:
+@@ -208,9 +217,36 @@
+     }
+ 
+     if let client = client {
+-      handled = MainActor.assumeIsolated { directText.handle(event, client: client, enabled: !handled && (rimeAPI.get_option(session, "ascii_mode") || RimeDirectTextInput.isUppercaseDirect(event))) } || handled
++      handled = MainActor.assumeIsolated { directText.handle(event, client: client, enabled: !secureInputActive && !handled && (rimeAPI.get_option(session, "ascii_mode") || RimeDirectTextInput.isUppercaseDirect(event))) } || handled
+     }
++    // Secure fields must stay in ASCII mode even if a Shift/Caps event tries
++    // to toggle the Rime option during password entry.
++    if secureInputActive, session != 0, !rimeAPI.get_option(session, "ascii_mode") {
++      rimeAPI.set_option(session, "ascii_mode", true)
++    }
+     return handled
++  }
++
++  private func updateSecureInputMode() {
++    let secure = SecureInputPolicy.appliesToClient(client?.bundleIdentifier() ?? currentApp)
++    guard secure != secureInputActive else { return }
++    guard session != 0, rimeAPI.find_session(session) else { return }
++    secureInputActive = secure
++    if secure {
++      // A password field must not receive a pending dictation or palette paste.
++      MainActor.assumeIsolated { slash.deactivate(); voice.cancel() }
++      let ascii = rimeAPI.get_option(session, "ascii_mode")
++      secureInputPreviousASCII = ascii
++      if !ascii {
++        rimeAPI.set_option(session, "ascii_mode", true)
++        secureInputForcedASCII = true
++      } else {
++        secureInputForcedASCII = false
++      }
++    } else if secureInputForcedASCII {
++      rimeAPI.set_option(session, "ascii_mode", secureInputPreviousASCII)
++      secureInputForcedASCII = false
++    }
+   }
+ 
+   func selectCandidate(_ index: Int) -> Bool {
+@@ -257,6 +293,7 @@
+   override func activateServer(_ sender: Any!) {
+     self.client ?= sender as? IMKTextInput
+     MainActor.assumeIsolated { voice.activate() }
++    updateSecureInputMode()
+     var keyboardLayout = NSApp.squirrelAppDelegate.config?.getString("keyboard_layout") ?? ""
+     if keyboardLayout == "last" || keyboardLayout == "" {
+       keyboardLayout = ""
+@@ -311,6 +348,7 @@
+   }
+ 
+   override func deactivateServer(_ sender: Any!) {
++    updateSecureInputMode()
+     MainActor.assumeIsolated { slash.deactivate(); voice.deactivate(); directText.reset() }
+     hidePalettes()
+     commitComposition(sender)
+@@ -472,6 +510,10 @@
+   }
+ 
+   func createSession() {
++    // A fresh Rime session starts without the secure-input override; reapply it
++    // on the next update instead of assuming the old session's state carried over.
++    secureInputActive = false
++    secureInputForcedASCII = false
+     // create_session cannot succeed during maintenance; keep the pending state.
+     guard !rimeAPI.is_maintenance_mode() else { session = 0; return }
+     let app = client?.bundleIdentifier() ?? {

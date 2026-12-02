@@ -152,6 +152,13 @@ enum RimeDictionaryFiles {
     }
   }
 
+  // Compare the fields used by Rime independently of voice-only metadata.
+  static func phraseEntries(in snapshot: RimeDictionarySnapshot) -> [String] {
+    snapshot.entries.filter { !$0.code.isEmpty }.map {
+      $0.output + "\t" + $0.code + "\t" + $0.weight
+    }.sorted()
+  }
+
   static func write(records: [RimeSyncRecord], to snapshot: RimeDictionarySnapshot,
                     in directory: URL, backupDirectory: URL?) throws {
     var active: [VoiceDictionaryEntry] = []
@@ -244,19 +251,124 @@ struct RimeSyncUserDBSnapshot: Codable, Equatable, Sendable {
   var modifiedAt: Double
 }
 
+// Cloud-history deletion must not depend on Rime's userdb commit merge, which
+// can resurrect a deleted entry from another installation snapshot. This
+// blocklist is the authoritative filter; the cloud plugin reads the active
+// text file and hides blocked candidates.
+struct RimeSyncBlock: Codable, Equatable, Sendable {
+  var text: String
+  var blocked: Bool
+  var updatedAt: Double
+}
+
+enum RimeSyncBlocklist {
+  static let fileName = "cloud_history_blocklist.json"
+  static let activeFileName = "cloud_history_blocklist.txt"
+  static let maxRecords = 10_000
+  static let maxTextBytes = 256
+
+  static func readRecords(in rimeDirectory: URL) throws -> [RimeSyncBlock] {
+    let url = rimeDirectory.appendingPathComponent(fileName)
+    if let data = try? Data(contentsOf: url) {
+      guard let values = try? JSONDecoder().decode([RimeSyncBlock].self, from: data) else {
+        throw RimeSyncError.invalidDocument
+      }
+      try validate(values)
+      return values
+    }
+    let active = try readActive(in: rimeDirectory)
+    guard !active.isEmpty else { return [] }
+    let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+      .contentModificationDate?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
+    return active.map { RimeSyncBlock(text: $0, blocked: true, updatedAt: date) }
+  }
+
+  static func readActive(in rimeDirectory: URL) throws -> [String] {
+    let url = rimeDirectory.appendingPathComponent(activeFileName)
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    return text.components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+  }
+
+  static func write(_ records: [RimeSyncBlock], in rimeDirectory: URL) throws {
+    try validate(records)
+    let data = try JSONEncoder().encode(records.sorted { $0.text < $1.text })
+    let url = rimeDirectory.appendingPathComponent(fileName)
+    try data.write(to: url, options: .atomic)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    let active = records.filter(\.blocked).map(\.text).sorted()
+    let text = active.isEmpty ? "" : active.joined(separator: "\n") + "\n"
+    let activeURL = rimeDirectory.appendingPathComponent(activeFileName)
+    try Data(text.utf8).write(to: activeURL, options: .atomic)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                           ofItemAtPath: activeURL.path)
+  }
+
+  static func merge(local: [RimeSyncBlock], remote: [RimeSyncBlock]) throws -> [RimeSyncBlock] {
+    try validate(local)
+    try validate(remote)
+    var result: [String: RimeSyncBlock] = [:]
+    for record in local + remote {
+      guard let current = result[record.text] else {
+        result[record.text] = record
+        continue
+      }
+      if record.updatedAt > current.updatedAt ||
+          (record.updatedAt == current.updatedAt && record.blocked && !current.blocked) {
+        result[record.text] = record
+      }
+    }
+    return result.values.sorted { $0.text < $1.text }
+  }
+
+  static func validate(_ records: [RimeSyncBlock]) throws {
+    guard records.count <= maxRecords else { throw RimeSyncError.tooLarge }
+    var seen = Set<String>()
+    for record in records {
+      guard !record.text.isEmpty, record.text.utf8.count <= maxTextBytes,
+            !record.text.contains("\n"), !record.text.contains("\r"),
+            !record.text.contains("\t"), seen.insert(record.text).inserted else {
+        throw RimeSyncError.invalidDocument
+      }
+    }
+  }
+}
+
 struct RimeSyncDocument: Codable, Equatable, Sendable {
   var schema: Int = RimeDictionaryFiles.schemaVersion
   var deviceID: String
   var updatedAt: Double
   var records: [RimeSyncRecord]
   var userdbSnapshots: [RimeSyncUserDBSnapshot]
+  var cloudHistoryBlocked: [RimeSyncBlock]
 
   init(deviceID: String, updatedAt: Double, records: [RimeSyncRecord],
-       userdbSnapshots: [RimeSyncUserDBSnapshot] = []) {
+       userdbSnapshots: [RimeSyncUserDBSnapshot] = [],
+       cloudHistoryBlocked: [RimeSyncBlock] = []) {
     self.deviceID = deviceID
     self.updatedAt = updatedAt
     self.records = records
     self.userdbSnapshots = userdbSnapshots
+    self.cloudHistoryBlocked = cloudHistoryBlocked
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case schema, deviceID, updatedAt, records, userdbSnapshots, cloudHistoryBlocked
+  }
+
+  // Older bundles predate the blocklist; keep them readable.
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    schema = try values.decodeIfPresent(Int.self, forKey: .schema)
+      ?? RimeDictionaryFiles.schemaVersion
+    deviceID = try values.decode(String.self, forKey: .deviceID)
+    updatedAt = try values.decode(Double.self, forKey: .updatedAt)
+    records = try values.decode([RimeSyncRecord].self, forKey: .records)
+    userdbSnapshots = try values.decodeIfPresent([RimeSyncUserDBSnapshot].self,
+                                                 forKey: .userdbSnapshots) ?? []
+    cloudHistoryBlocked = try values.decodeIfPresent([RimeSyncBlock].self,
+                                                     forKey: .cloudHistoryBlocked) ?? []
   }
 }
 
@@ -367,9 +479,13 @@ enum RimeSyncMerge {
     let records = merged.values.sorted { $0.key < $1.key }
     guard records.count <= RimeDictionaryFiles.maxRecords else { throw RimeSyncError.tooLarge }
     let localAfter = try RimeDictionaryFiles.records(from: local)
-    let localChanged = records.filter { !$0.deleted }.reduce(into: [String: RimeSyncRecord]()) {
-      $0[$1.key] = $1
-    } != localAfter
+    let activeRecords = records.filter { !$0.deleted }
+    // On-disk records have no sync timestamp (updatedAt is 0). Comparing full
+    // records makes every sync look like an edit and causes endless reloads.
+    let localChanged = activeRecords.count != localAfter.count || activeRecords.contains {
+      guard let existing = localAfter[$0.key] else { return true }
+      return !$0.sameContent(as: existing)
+    }
     return RimeSyncMergeResult(records: records, conflicts: conflicts, localChanged: localChanged)
   }
 
@@ -443,27 +559,109 @@ enum RimeSyncUserDB {
     return result.sorted { $0.path < $1.path }
   }
 
+  private static func fileName(_ path: String) -> String? {
+    path.split(separator: "/").last.map(String.init)
+  }
+
+  private static func commits(_ value: String) -> Int {
+    for field in value.split(separator: " ") {
+      let pair = field.split(separator: "=", maxSplits: 1)
+      if pair.count == 2, pair[0] == "c" { return Int(pair[1]) ?? 0 }
+    }
+    return 0
+  }
+
+  private static func tombstones(in content: String) -> [String: String] {
+    var result: [String: String] = [:]
+    for line in content.components(separatedBy: "\n") {
+      guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+      let columns = line.components(separatedBy: "\t")
+      guard columns.count >= 3, commits(columns[2]) < 0 else { continue }
+      result[columns[0] + "\t" + columns[1]] = columns[2]
+    }
+    return result
+  }
+
+  private static func merging(_ source: [String: String], into target: inout [String: String]) {
+    for (key, value) in source { target[key] = value }
+  }
+
+  private static func preserving(_ content: String, tombstones: [String: String]) -> String {
+    guard !tombstones.isEmpty else { return content }
+    var lines = content.components(separatedBy: "\n")
+    var changed = false
+    for index in lines.indices {
+      let line = lines[index]
+      guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+      var columns = line.components(separatedBy: "\t")
+      guard columns.count >= 3 else { continue }
+      let key = columns[0] + "\t" + columns[1]
+      guard let tombstone = tombstones[key], commits(columns[2]) >= 0 else { continue }
+      columns[2] = tombstone
+      lines[index] = columns.joined(separator: "\t")
+      changed = true
+    }
+    return changed ? lines.joined(separator: "\n") : content
+  }
+
+  // A tombstone in any local snapshot is authoritative. Without this, an OSS
+  // download can overwrite a fresh c=-1 with an older c>0 from another
+  // installation, and Rime's importer order then revives the deleted entry.
+  private static func localTombstones(in sync: URL) -> [String: [String: String]] {
+    var result: [String: [String: String]] = [:]
+    guard let directories = try? FileManager.default.contentsOfDirectory(
+      at: sync, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+      return result
+    }
+    for directory in directories {
+      guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+            matches(directory.lastPathComponent, installationPattern) else { continue }
+      let files = (try? FileManager.default.contentsOfDirectory(
+        at: directory, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+        options: [.skipsHiddenFiles])) ?? []
+      for file in files where matches(file.lastPathComponent, filePattern) {
+        guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 2 * 1024 * 1024,
+              let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+        merging(tombstones(in: text), into: &result[file.lastPathComponent, default: [:]])
+      }
+    }
+    return result
+  }
+
   @discardableResult
   static func apply(_ snapshots: [RimeSyncUserDBSnapshot], to rimeDirectory: URL) throws -> Bool {
     let sync = rimeDirectory.appendingPathComponent("sync", isDirectory: true)
+    var tombstonesByFile = localTombstones(in: sync)
+    for snapshot in snapshots {
+      guard validPath(snapshot.path), snapshot.content.utf8.count <= 2 * 1024 * 1024 else {
+        throw RimeSyncError.invalidDocument
+      }
+      guard let name = fileName(snapshot.path) else { continue }
+      merging(tombstones(in: snapshot.content), into: &tombstonesByFile[name, default: [:]])
+    }
     var changed = false
     for snapshot in snapshots {
       guard validPath(snapshot.path), snapshot.content.utf8.count <= 2 * 1024 * 1024 else {
         throw RimeSyncError.invalidDocument
       }
+      guard let name = fileName(snapshot.path) else { continue }
       let target = sync.appendingPathComponent(snapshot.path)
       let values = try? target.resourceValues(forKeys: [.contentModificationDateKey])
       let localDate = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
-      if localDate > snapshot.modifiedAt + 1 { continue }
-      if let data = try? Data(contentsOf: target),
-         String(data: data, encoding: .utf8) == snapshot.content { continue }
+      let merged = preserving(snapshot.content, tombstones: tombstonesByFile[name] ?? [:])
+      let localText = try? String(contentsOf: target, encoding: .utf8)
+      if let localText, localText == merged { continue }
+      if localDate > snapshot.modifiedAt + 1, merged == snapshot.content { continue }
       try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                               withIntermediateDirectories: true,
                                               attributes: [.posixPermissions: 0o700])
-      try Data(snapshot.content.utf8).write(to: target, options: .atomic)
+      try Data(merged.utf8).write(to: target, options: .atomic)
       try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
-      if snapshot.modifiedAt > 0 {
-        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: snapshot.modifiedAt)],
+      let stamp = merged == snapshot.content ? snapshot.modifiedAt : Date().timeIntervalSince1970
+      if stamp > 0 {
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: stamp)],
                                                ofItemAtPath: target.path)
       }
       changed = true

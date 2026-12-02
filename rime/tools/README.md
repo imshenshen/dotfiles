@@ -6,10 +6,11 @@
 
 | 脚本 | 作用 | 前置 |
 |---|---|---|
-| `build_squirrel.sh` | 克隆/固定上游、应用五个前端补丁、构建 voice/cloud、Xcode、签名、打包、公证 | Xcode 26、CMake、证书、notary profile |
+| `build_squirrel.sh` | 克隆/固定上游、应用六个前端补丁、构建 voice/cloud、Xcode、签名、打包、公证 | Xcode 26、CMake、证书、notary profile |
 | `build_voice.sh` | 双架构 `RimeVoice.app` + `libRimeVoiceBridge.dylib` | Xcode、`native/voice` |
 | `build_cloud_plugin.sh` | 双架构 `librime-cloud-pinyin.dylib` | `.build/squirrel` + Boost |
 | `build_source_recovery.sh` | 双架构 `SourceRecovery` 安装辅助程序 | Xcode |
+| `build_input_source_cleanup.sh` | 双架构 `InputSourceCleanup`（默认在 ABC 启用时只清理 U.S.，保留 ABC 和其他源；不进入 PKG） | Xcode |
 | `build_doubao_push.sh` | 编译/ad-hoc 签名/自测外部豆包词库 helper | 已安装 Mac 豆包引擎 |
 | `prepare_release_data.sh` | 将发布默认数据 stage 到 App 并预编译 Rime | 已 stage 的 App |
 | `package_squirrel.sh` | 重新签名、PKG、公证、装订已有构建件 | 已有 `.build/squirrel` 构建件 + notary profile |
@@ -24,7 +25,7 @@
 
 | 脚本 | 作用 | 环境 |
 |---|---|---|
-| `test_voice_preferences.sh` | **主离线回归**：语音、词典、空格、符号/GIF、OSS 同步、云核心、Doubao state | 无 GUI/网络/Keychain |
+| `test_voice_preferences.sh` | **主离线回归**：语音、词典、空格、符号/GIF、OSS 同步、云核心、Doubao state、输入源恢复/清理 | 无 GUI/网络/Keychain |
 | `test_slash_palette.sh` | `/fh`/`/gif` 状态机、目录、GIF、面板样式；含符号生成器检查 | 无 |
 | `test_rime_sync.sh` | OSS 签名/加密/合并/锁/双机；`RIME_SYNC_AK/SK` 可选真实 OSS | 可选网络 |
 | `test_cloud_core.sh` | 编译运行 `tests/cloud_core_test.cc` | clang++ |
@@ -34,6 +35,8 @@
 | `test_voice_hud.sh` | HUD 位置/行为 | macOS GUI |
 | `test_input_source_migration.sh` | 输入源偏好迁移 | `.build/squirrel/sources` |
 | `test_source_recovery.sh` | SourceRecovery + installer_policy | Xcode |
+| `test_input_source_cleanup.sh` | 输入源清理目标/顺序/至少保留一个 Squirrel 模式 | Xcode |
+| `verify_input_source.sh` | 只读检查已安装鼠须管的 TIS 类型/启用/可选/ASCII、偏好记录和升级恢复结果；不切换、不写偏好 | Xcode |
 | `../tests/installer_policy_test.py` | 安装器策略文本 | 无 |
 | `../tests/notarization_workflow_test.py` | 假 notarytool 流程 | Python |
 | `../tests/release_defaults_test.py` | 隔离部署包默认数据 | 已构建 App |

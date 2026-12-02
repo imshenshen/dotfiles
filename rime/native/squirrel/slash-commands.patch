@@ -1,18 +1,18 @@
 --- a/sources/Main.swift
 +++ b/sources/Main.swift
-@@ -42,6 +42,12 @@
+@@ -41,6 +41,12 @@
+           return true
          case "--voice-settings":
            DistributedNotificationCenter.default().postNotificationName(.init("SquirrelVoiceSettingsNotification"), object: nil, userInfo: nil, deliverImmediately: true)
-           return true
++          return true
 +        case "--gif-settings":
 +          DistributedNotificationCenter.default().postNotificationName(.init("SquirrelGIFSettingsNotification"), object: nil, userInfo: nil, deliverImmediately: true)
 +          return true
 +        case "--rime-sync-settings":
 +          DistributedNotificationCenter.default().postNotificationName(.init("SquirrelRimeSyncSettingsNotification"), object: nil, userInfo: nil, deliverImmediately: true)
-+          return true
+           return true
          case "--repair-input-source":
            SquirrelInstaller.retireLegacyDuplicate()
-           return true
 @@ -180,6 +186,9 @@
    --ascii                    turn on ASCII mode
    --nascii                   turn off ASCII mode
@@ -32,14 +32,123 @@
 +      RimeSlashUI.startServices()
 +      RimeSyncUI.startServices(rimeSync: { [weak self] in
 +        guard let self else { return false }
-+        return self.rimeAPI.sync_user_data()
++        return await self.synchronizeUserDataPreservingSessions()
 +      })
        RimeVoiceUI.showInstallGuideIfNeeded()
      }
    }
+@@ -52,16 +57,63 @@
+     }
+   }
+
++  private var pendingDeploy: DispatchWorkItem?
++
++  private var maintenanceCanStart: Bool {
++    !rimeAPI.is_maintenance_mode() && !SquirrelInputController.hasComposition &&
++      CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) >= 1
++  }
++
+   func deploy() {
++    pendingDeploy?.cancel()
++    // A dictionary update must not discard an unfinished composition. Coalesce
++    // reload requests and retry after typing has stopped.
++    guard maintenanceCanStart else {
++      let work = DispatchWorkItem { [weak self] in self?.deploy() }
++      pendingDeploy = work
++      DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
++      return
++    }
++    pendingDeploy = nil
++    SquirrelInputController.preserveSessionsForMaintenance()
+     print("Start maintenance...")
+     self.shutdownRime()
+     self.startRime(fullCheck: true)
+     self.loadSettings()
++    Task { @MainActor [weak self] in await self?.finishMaintenance() }
+   }
+
+   func syncUserData() {
+-    print("Sync user data")
+-    _ = rimeAPI.sync_user_data()
++    Task { @MainActor [weak self] in
++      _ = await self?.synchronizeUserDataPreservingSessions()
++    }
++  }
++
++  @MainActor
++  private func synchronizeUserDataPreservingSessions() async -> Bool {
++    // Bound the wait while the OSS lock is held. A busy client retries later.
++    let deadline = Date().addingTimeInterval(15)
++    while !maintenanceCanStart {
++      guard Date() < deadline, !Task.isCancelled else { return false }
++      do { try await Task.sleep(nanoseconds: 250_000_000) }
++      catch { return false }
++    }
++    SquirrelInputController.preserveSessionsForMaintenance()
++    guard rimeAPI.sync_user_data() else { return false }
++    // The API returns when work starts, not when snapshots are ready.
++    await finishMaintenance()
++    return true
++  }
++
++  @MainActor
++  private func finishMaintenance() async {
++    while rimeAPI.is_maintenance_mode() {
++      // Once started, let maintenance finish even if the caller is cancelled.
++      await withCheckedContinuation { continuation in
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { continuation.resume() }
++      }
++    }
++    SquirrelInputController.restoreSessionsAfterMaintenance()
+   }
+
+   func openLogFolder() {
 --- a/sources/SquirrelInputController.swift
 +++ b/sources/SquirrelInputController.swift
-@@ -21,6 +21,33 @@
+@@ -11,6 +11,42 @@
+ final class SquirrelInputController: IMKInputController {
+   private static let keyRollOver = 50
+   private static var unknownAppCnt: UInt = 0
++  private static let controllers = NSHashTable<SquirrelInputController>.weakObjects()
++  private var maintenanceState: (schema: String, options: [String: Bool])?
++
++  static var hasComposition: Bool {
++    controllers.allObjects.contains { controller in
++      guard controller.session != 0, controller.rimeAPI.find_session(controller.session),
++            let input = controller.rimeAPI.get_input(controller.session) else { return false }
++      return input.pointee != 0
++    }
++  }
++
++  static func preserveSessionsForMaintenance() {
++    for controller in controllers.allObjects {
++      controller.preserveSessionForMaintenance()
++    }
++  }
++
++  static func restoreSessionsAfterMaintenance() {
++    for controller in controllers.allObjects where controller.maintenanceState != nil {
++      guard controller.session == 0 || !controller.rimeAPI.find_session(controller.session) else { continue }
++      controller.createSession()
++    }
++  }
++
++  private func preserveSessionForMaintenance() {
++    // An earlier maintenance may have invalidated a session which has not yet
++    // been recreated. Keep its saved state through consecutive operations.
++    guard session != 0, rimeAPI.find_session(session) else { return }
++    var status = RimeStatus_stdbool.rimeStructInit()
++    guard rimeAPI.get_status(session, &status) else { return }
++    defer { _ = rimeAPI.free_status(&status) }
++    let options = ["ascii_mode", "full_shape", "ascii_punct", "simplification", "extended_charset"]
++    maintenanceState = (status.schema_id.map { String(cString: $0) } ?? "",
++      Dictionary(uniqueKeysWithValues: options.map { ($0, rimeAPI.get_option(session, $0)) }))
++    clearChord()
++  }
+
+   private weak var client: IMKTextInput?
+   private lazy var directText = MainActor.assumeIsolated { RimeDirectTextInput() }
+@@ -21,6 +57,33 @@
        return input.pointee != 0
      },
      hideCandidates: { [weak self] in self?.hidePalettes() }) }
@@ -73,10 +182,10 @@
    private let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
    private var preedit: String = ""
    private var selRange: NSRange = .empty
-@@ -59,6 +86,12 @@
+@@ -59,6 +122,12 @@
        updateAppOptions()
      }
- 
+
 +    // An open palette owns the keyboard (including modifier-only events), so
 +    // its Esc/arrow/query handling cannot be mistaken for a voice shortcut.
 +    if MainActor.assumeIsolated({ slash.handle(event) }) {
@@ -86,7 +195,7 @@
      if MainActor.assumeIsolated({ voice.handle(event) }) {
        lastModifiers = modifiers
        return true
-@@ -127,6 +160,9 @@
+@@ -127,6 +196,9 @@
          if rimeKeycode != 0 {
            let rimeModifiers = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
            handled = processKey(rimeKeycode, modifiers: rimeModifiers)
@@ -96,16 +205,24 @@
            rimeUpdate()
          }
        }
-@@ -238,7 +274,7 @@
+@@ -218,6 +290,7 @@
+   override init!(server: IMKServer!, delegate: Any!, client: Any!) {
+     self.client = client as? IMKTextInput
+     super.init(server: server, delegate: delegate, client: client)
++    Self.controllers.add(self)
+     createSession()
+
+     NotificationCenter.default.addObserver(
+@@ -238,7 +311,7 @@
    }
- 
+
    override func deactivateServer(_ sender: Any!) {
 -    MainActor.assumeIsolated { voice.deactivate(); directText.reset() }
 +    MainActor.assumeIsolated { slash.deactivate(); voice.deactivate(); directText.reset() }
      hidePalettes()
      commitComposition(sender)
      client = nil
-@@ -276,6 +312,10 @@
+@@ -276,6 +349,10 @@
      voiceSettings.target = self
      let voiceToggle = NSMenuItem(title: "语音：开始 / 停止", action: #selector(toggleVoice), keyEquivalent: "")
      voiceToggle.target = self
@@ -116,7 +233,7 @@
      let userDictionary = NSMenuItem(title: "用户词典…", action: #selector(openUserDictionary), keyEquivalent: "")
      userDictionary.target = self
      let voiceHistory = NSMenuItem(title: "听写历史…", action: #selector(openVoiceHistory), keyEquivalent: "")
-@@ -283,6 +323,8 @@
+@@ -283,6 +360,8 @@
      let menu = NSMenu()
      menu.addItem(voiceSettings)
      menu.addItem(voiceToggle)
@@ -125,22 +242,48 @@
      menu.addItem(userDictionary)
      menu.addItem(voiceHistory)
      menu.addItem(.separator())
-@@ -296,6 +338,8 @@
+@@ -296,6 +375,8 @@
    }
- 
+
    @objc func openVoiceSettings() { MainActor.assumeIsolated { voice.showPreferences() } }
 +  @objc func openGIFSettings() { MainActor.assumeIsolated { RimeSlashUI.openGIFSettings() } }
 +  @objc func openRimeSyncSettings() { MainActor.assumeIsolated { RimeSyncUI.openSettings() } }
    @objc func openUserDictionary() { MainActor.assumeIsolated { RimeVoiceUI.openDictionary() } }
    @objc func openVoiceHistory() { MainActor.assumeIsolated { RimeVoiceUI.openHistory() } }
    @objc func toggleVoice() { MainActor.assumeIsolated { voice.toggle() } }
-@@ -587,7 +631,32 @@
-       _ = rimeAPI.free_context(&ctx)
-     } else {
-       hidePalettes()
-+    }
-+  }
-+
+@@ -391,7 +472,12 @@
+   }
+
+   func createSession() {
++    // create_session cannot succeed during maintenance; keep the pending state.
++    guard !rimeAPI.is_maintenance_mode() else { session = 0; return }
+     let app = client?.bundleIdentifier() ?? {
++      // Inactive controllers temporarily have no client. Retain their app so
++      // app_options cannot reset a restored mode on the next activation.
++      if maintenanceState != nil, !currentApp.isEmpty { return currentApp }
+       SquirrelInputController.unknownAppCnt &+= 1
+       return "UnknownApp\(SquirrelInputController.unknownAppCnt)"
+     }()
+@@ -402,6 +488,15 @@
+
+     if session != 0 {
+       updateAppOptions()
++      if let saved = maintenanceState {
++        if !saved.schema.isEmpty {
++          _ = rimeAPI.select_schema(session, saved.schema)
++        }
++        for (option, value) in saved.options {
++          rimeAPI.set_option(session, option, value)
++        }
++        maintenanceState = nil
++      }
+     }
+   }
+
+@@ -590,6 +685,31 @@
+     }
+   }
+
 +  // Rime has already produced the literal "/fh" or "/gif" composition. Only
 +  // that exact input opens the palette; clearing it here prevents the trigger
 +  // from being inserted into the client when the panel later closes.
@@ -156,7 +299,7 @@
 +    var commit = RimeCommit.rimeStructInit()
 +    if rimeAPI.get_commit(session, &commit) {
 +      _ = rimeAPI.free_commit(&commit)
-     }
++    }
 +    preedit = ""
 +    selRange = .empty
 +    caretPos = 0
@@ -164,14 +307,16 @@
 +                          replacementRange: .empty)
 +    hidePalettes()
 +    return true
-   }
- 
++  }
++
    func commit(string: String) {
-@@ -656,6 +725,7 @@
+     guard let client = client else { return }
+     let string = MainActor.assumeIsolated { directText.formatCommittedText(string, client: client) }
+@@ -656,6 +776,7 @@
      guard session != 0 && rimeAPI.find_session(session) else { return }
- 
+
      rimeAPI.set_option(session, "ascii_mode", enableASCII)
 +    if enableASCII { MainActor.assumeIsolated { slash.deactivate() } }
      rimeUpdate()
    }
- 
+

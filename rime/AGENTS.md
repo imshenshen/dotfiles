@@ -12,11 +12,11 @@
 | Squirrel 前端 | `native/squirrel/*.patch` | `.build/squirrel` 里的上游 checkout |
 | 语音/词典/同步 UI | `native/voice/*.swift` | `Squirrel.app` 内已签名的文件 |
 | 云候选 | `native/cloud_pinyin/` | 前端候选窗逻辑 |
-| 安装恢复 | `native/installer/SourceRecovery.swift`、`distribution/scripts/` | 系统输入源偏好 |
+| 安装恢复 | `native/installer/SourceRecovery.swift`、`native/installer/InputSourceCleanup.swift`、`distribution/scripts/` | 系统输入源偏好 |
 | 符号目录 | `tools/generate_symbol_catalog.py`，再生成 `native/voice/SlashSymbolData.swift` | 手改生成文件 |
 | 构建/功能标记 | `tools/build_squirrel.sh`、`tools/prepare_release_data.sh` | 只改 LocalBuild.plist 产物 |
 
-`.build/squirrel` 是固定上游提交的脏工作树：构建脚本会先反向撤销已知补丁、检查其他修改，再应用 `native/squirrel/` 的五个补丁。不要在里面 `git checkout`、`git clean` 或留下手工修改；正式源码在 patch 文件。
+`.build/squirrel` 是固定上游提交的脏工作树：构建脚本会先反向撤销已知补丁、检查其他修改，再应用 `native/squirrel/` 的六个补丁。不要在里面 `git checkout`、`git clean` 或留下手工修改；正式源码在 patch 文件。
 
 ## 修改路径
 
@@ -30,7 +30,7 @@
 ## 命令
 
 ```sh
-# 主离线回归（含 voice、dictionary、slash/GIF、sync、cloud core、Doubao state）
+# 主离线回归（含 voice、dictionary、slash/GIF、sync、cloud core、Doubao state、input-source recovery/cleanup）
 bash rime/tools/test_voice_preferences.sh
 
 # 匹配当前构建件的包默认值检查
@@ -64,7 +64,8 @@ bash rime/tools/install_squirrel.sh
 - 默认语音键是**单按右 Option**；Shift 单独切换中英文，Shift+字母只输入大小写。不要恢复 pre-Rime Shift 拦截。
 - 词条/别名/热词/学习快照跨机由 OSS 加密同步；Keychain 里只存本机凭证。换 Secret 会使旧远端 bundle 不可解密，需先明确迁移方案。
 - 符号/GIF 面板非抢焦点；`/fh`/`/gif` 才打开；普通 `/`、`/bq`、`/mac` 保持 Rime 行为；GIF 只复制，用户自己 ⌘V。
-- 安装器只替换 App，不写 `~/Library/Rime`、不自动切换输入源；首次安装/升级恢复用 `SourceRecovery`，不得强制注销。
+- 安装器替换 App 并保留 `~/Library/Rime`。首次安装和升级恢复用 `SourceRecovery`。升级保留用户的输入源列表，刷新会话只使用用户已启用的键盘布局。没有适用布局时，保留运行中的鼠须管，等下次启动加载新版本，注销由用户决定。输入源清理由用户主动运行。
+- `SingleInputSource=true` 的 v4 构建中鼠须管自身是 ASCII-capable，可只保留鼠须管；旧版多模式构建仍需至少一个拉丁键盘（推荐 U.S.）。无法确认构建类型时保留 U.S.。包替换后菜单栏显示缓存不等于安装失败，以系统设置和实际输入为准。
 - 云候选、豆包 ASR/重写、GIF provider 和 OSS 都是明确的数据外发路径；改动网络/隐私逻辑时同时更新 architecture 的数据流和 testing 的人工验收项。
 
 ## 完成标准

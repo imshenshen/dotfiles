@@ -4,7 +4,33 @@ set -euo pipefail
 app="${3:-/}/Library/Input Methods/Squirrel.app"
 login_user=$(/usr/bin/stat -f%Su /dev/console)
 if [[ -x "${app}/Contents/MacOS/Squirrel" && "${login_user}" != root && "${login_user}" != loginwindow ]]; then
-    /usr/bin/sudo -u "${login_user}" "${app}/Contents/MacOS/Squirrel" --quit || true
-    /bin/sleep 2
+    login_uid=$(/usr/bin/id -u "${login_user}")
+    in_session() { /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "$@"; }
+    login_home=$(/usr/bin/dscl . -read "/Users/${login_user}" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}' || true)
+    recovery_dir="${login_home}/Library/Application Support/Squirrel/InstallationRecovery"
+    # Remember the current source before the package replaces the app. The selected
+    # array can contain non-keyboard entries (PressAndHold, CharacterPalette)
+    # before the active input mode, so find the first Input Mode instead of
+    # assuming index 0. The post-install helper only selects Squirrel again when
+    # this was an enabled Squirrel mode; a user who was on ABC, Doubao or
+    # another source is never moved.
+    selected_plist=$(/usr/bin/mktemp /tmp/squirrel-selected.XXXXXX)
+    in_session /usr/bin/defaults export com.apple.HIToolbox - >"${selected_plist}" 2>/dev/null || true
+    current_source=""
+    for index in 0 1 2 3 4 5 6 7 8 9; do
+        candidate=$(/usr/bin/plutil -extract "AppleSelectedInputSources.${index}.Input Mode" raw -o - "${selected_plist}" 2>/dev/null || true)
+        if [[ -n "${candidate}" ]]; then current_source="${candidate}"; break; fi
+        bundle=$(/usr/bin/plutil -extract "AppleSelectedInputSources.${index}.Bundle ID" raw -o - "${selected_plist}" 2>/dev/null || true)
+        if [[ "${bundle}" == "im.rime.inputmethod.Squirrel" ]]; then current_source="${bundle}"; break; fi
+    done
+    /bin/rm -f "${selected_plist}"
+    case "${current_source}" in
+        im.rime.inputmethod.Squirrel|im.rime.inputmethod.Squirrel.Hans|im.rime.inputmethod.Squirrel.Hant) ;;
+        *) current_source="" ;;
+    esac
+    in_session /bin/sh -c 'mkdir -p "$1" && printf "%s\n" "$2" > "$1/current-source.txt" && chmod 600 "$1/current-source.txt"' \
+        sh "${recovery_dir}" "${current_source}" || true
+    # Leave the running server in place during replacement. SourceRecovery
+    # refreshes it only when an already configured layout can rebuild sessions.
 fi
 exit 0

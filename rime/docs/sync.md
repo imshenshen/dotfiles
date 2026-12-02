@@ -12,7 +12,19 @@
 
 不上传 `*.userdb` 原始 LevelDB、`installation.yaml`、`user.yaml`、听写历史、语音快捷键、Keychain 或 Git 配置。
 
-学习词库不是直接复制运行中的 database；同步时先下载其他机器的快照到 `~/Library/Rime/sync/`，调用 Rime `sync_user_data()` 合并，再收集本机快照上传。每个 installation id 保留自己的快照，由 Rime 合并。
+学习词库不是直接复制运行中的 database；同步时先下载其他机器的快照到 `~/Library/Rime/sync/`，调用 Rime `sync_user_data()` 合并，等待后台维护结束后再收集本机快照上传。每个 installation id 保留自己的快照，由 Rime 合并。
+
+## 云历史编辑
+
+用户词典窗口 →“云历史…”直接编辑 `sync/<installation-id>/wubi86_cloud_history.userdb.txt`：
+
+- 修改“学习次数”（`c=`）后点“保存并应用”，调用本机 `sync_user_data` 合并到 live userdb；“同步到其他 Mac”再走 OSS。
+- 支持 Command/Shift 多选和“全选”，加权/删除/恢复/批量设置作用于所有选中行。
+- 删除/恢复的权威状态是 `cloud_history_blocklist.json`（同步记录）和由它生成的 `cloud_history_blocklist.txt`（插件读取）。两者随加密 document 的 `cloudHistoryBlocked` 字段同步，按 `updatedAt` 最后写入者获胜；不同步 Rime userdb 的 commit 合并，因此旧正数快照不会让删除项重新出现。
+- UI 从本机云历史快照派生 `cloud_history_blocklist_codes.txt`（`编码<Tab>词`）；`cloud_history_filter` 用它按输入编码过滤所有翻译器。该文件是派生数据，不单独上传；每台机器按自己的快照生成。
+- 删除仍会把 `c=-1` 写入本机所有 installation 快照，加权也会顺带更新学习库；这些只是学习信息，插件过滤和 UI 的“已屏蔽”状态以 blocklist 为准。
+- `wubi86_boost.userdb` 是快捷键置顶用的高优先级用户词典，和其他 `*.userdb` 一样进入学习快照同步；它不是 blocklist，删除/恢复仍以 blocklist 为准。
+- 输入时选中候选按 `Control+Shift+Up` 可绕过 UI 直接给所属 userdb 加 `cloud_pinyin/boost_commits`；详见 [cloud-pinyin](cloud-pinyin.md)。
 
 ## 配置
 
@@ -26,6 +38,14 @@
 - “立即同步”立即执行；自动同步在词典保存后、启动约 20 秒后、每 10 分钟触发；需要先点“保存”，仅测试连接不会保存凭证
 
 两台机器使用同一 bucket/prefix 和同一 Secret。Secret 由 HKDF-SHA256 派生 AES key；更换 Secret 后旧远端 bundle 无法解密，必须先删除远端对象或明确重新初始化同步；本机词库不会因换 Secret 丢失。
+
+## 输入状态保护
+
+- 同步前等待未提交编码结束，并等待至少 1 秒没有键盘输入；锁内最多等待 15 秒，仍忙则释放锁并稍后重试。
+- 学习同步和重新部署前，按输入控制器保存方案、中英文、全半角及标点等开关；会话重建时恢复。连续维护不会覆盖尚未恢复的状态。
+- 无变化的同步只更新同步基线，不重写词典、不重新部署。同步时间戳不计入词条内容差异。
+- 只有固定短语的文字、编码、权重发生变化才请求部署；语音别名、热词、导入元数据和排除信息单独变化无需部署。
+- 重新部署请求合并处理，有未提交编码或其他维护正在运行时延后执行。输入法进程退出后的状态持久化不属于此保护范围。
 
 ## 加密与并发
 

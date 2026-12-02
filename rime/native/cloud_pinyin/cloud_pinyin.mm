@@ -1,10 +1,16 @@
 // macOS Rime plugin: network completions and Rime mutations meet on main queue.
 #import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
+#include <cstdlib>
+#include <fstream>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <rime_api.h>
 #include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/context.h>
+#include <rime/deployer.h>
 #include <rime/engine.h>
 #include <rime/filter.h>
 #include <rime/key_event.h>
@@ -13,6 +19,7 @@
 #include <rime/processor.h>
 #include <rime/registry.h>
 #include <rime/schema.h>
+#include <rime/service.h>
 #include <rime/translation.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/gear/table_translator.h>
@@ -255,14 +262,265 @@ static string SegmentCode(Engine* engine, const string& input, const Segment& se
   return code;
 }
 
+// The UI's deleted cloud-history words live in a synced blocklist instead of
+// relying on Rime userdb commits. The plugin reads the active text file and
+// removes matching candidates before they reach the menu.
+class CloudHistoryBlocklist {
+ public:
+  const std::set<string>& Load() {
+    words_.clear();
+    string deployer = (Service::instance().deployer().user_data_dir /
+                       "cloud_history_blocklist.txt").u8string();
+    string home = HomePath("Library/Rime/cloud_history_blocklist.txt");
+    // Read both: a stale file in the deployer directory must not hide the
+    // user's real blocklist under $HOME/Library/Rime.
+    Read(deployer);
+    if (home != deployer) Read(home);
+    return words_;
+  }
+
+ private:
+  static bool Exists(const string& path) {
+    struct stat info;
+    return !path.empty() && ::stat(path.c_str(), &info) == 0;
+  }
+  void Read(const string& path) {
+    if (!Exists(path)) return;
+    std::ifstream input(path);
+    string line;
+    while (std::getline(input, line)) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      if (!line.empty() && line[0] != '#') words_.insert(line);
+    }
+  }
+  static string HomePath(const string& suffix) {
+    if (const char* home = getenv("HOME"); home && *home) {
+      return string(home) + "/" + suffix;
+    }
+    if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_dir) {
+      return string(pw->pw_dir) + "/" + suffix;
+    }
+    return "";
+  }
+  std::set<string> words_;
+};
+
+class BlockedTranslation : public Translation {
+ public:
+  BlockedTranslation(an<Translation> inner, std::set<string> blocked)
+      : inner_(std::move(inner)), blocked_(std::move(blocked)) { Skip(); }
+  bool Next() override {
+    if (inner_ && !inner_->exhausted()) inner_->Next();
+    Skip();
+    return !exhausted();
+  }
+  an<Candidate> Peek() override {
+    if (exhausted() || !inner_) return nullptr;
+    return inner_->Peek();
+  }
+
+ private:
+  void Skip() {
+    while (inner_ && !inner_->exhausted()) {
+      auto candidate = inner_->Peek();
+      if (!candidate || blocked_.find(candidate->text()) == blocked_.end()) break;
+      inner_->Next();
+    }
+    set_exhausted(!inner_ || inner_->exhausted());
+  }
+  an<Translation> inner_;
+  std::set<string> blocked_;
+};
+
+// Code-scoped filtering: another translator (for example a sentence built by
+// the mixed pinyin translator) can produce the same text as a deleted cloud
+// history entry. Drop only (segment input, text) pairs the user blocked, so a
+// common word blocked for one code does not disappear under every other code.
+class CloudHistoryCodeBlocklist {
+ public:
+  const std::set<string>& Load() {
+    codes_.clear();
+    string deployer = (Service::instance().deployer().user_data_dir /
+                       "cloud_history_blocklist_codes.txt").u8string();
+    string home = HomePath("Library/Rime/cloud_history_blocklist_codes.txt");
+    Read(deployer);
+    if (home != deployer) Read(home);
+    return codes_;
+  }
+
+ private:
+  static bool Exists(const string& path) {
+    struct stat info;
+    return !path.empty() && ::stat(path.c_str(), &info) == 0;
+  }
+  static string HomePath(const string& suffix) {
+    if (const char* home = getenv("HOME"); home && *home) {
+      return string(home) + "/" + suffix;
+    }
+    if (struct passwd* pw = getpwuid(getuid()); pw && pw->pw_dir) {
+      return string(pw->pw_dir) + "/" + suffix;
+    }
+    return "";
+  }
+  void Read(const string& path) {
+    if (!Exists(path)) return;
+    std::ifstream input(path);
+    string line;
+    while (std::getline(input, line)) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      if (!line.empty() && line[0] != '#') codes_.insert(line);
+    }
+  }
+  std::set<string> codes_;
+};
+
+class CodeBlockedTranslation : public Translation {
+ public:
+  CodeBlockedTranslation(an<Translation> inner, string code, std::set<string> blocked)
+      : inner_(std::move(inner)), prefix_(std::move(code) + "\t"),
+        blocked_(std::move(blocked)) { Skip(); }
+  bool Next() override {
+    if (inner_ && !inner_->exhausted()) inner_->Next();
+    Skip();
+    return !exhausted();
+  }
+  an<Candidate> Peek() override {
+    if (exhausted() || !inner_) return nullptr;
+    return inner_->Peek();
+  }
+
+ private:
+  void Skip() {
+    while (inner_ && !inner_->exhausted()) {
+      auto candidate = inner_->Peek();
+      if (!candidate || blocked_.find(prefix_ + candidate->text()) == blocked_.end()) break;
+      inner_->Next();
+    }
+    set_exhausted(!inner_ || inner_->exhausted());
+  }
+  an<Translation> inner_;
+  string prefix_;
+  std::set<string> blocked_;
+};
+
+class CloudHistoryFilter : public Filter {
+ public:
+  explicit CloudHistoryFilter(const Ticket& ticket) : Filter(ticket) {}
+  bool AppliesToSegment(Segment*) override { return true; }
+  an<Translation> Apply(an<Translation> input, CandidateList*) override {
+    const auto& blocked = blocklist_.Load();
+    if (blocked.empty() || !engine_) return input;
+    Context* ctx = engine_->context();
+    if (!ctx || ctx->composition().empty()) return input;
+    const Segment& segment = ctx->composition().back();
+    string code = ctx->input().substr(segment.start, segment.end - segment.start);
+    return New<CodeBlockedTranslation>(input, code, blocked);
+  }
+
+ private:
+  CloudHistoryCodeBlocklist blocklist_;
+};
+
 class CloudTableTranslator : public TableTranslator {
  public:
-  explicit CloudTableTranslator(const Ticket& ticket) : TableTranslator(ticket) {}
+  explicit CloudTableTranslator(const Ticket& ticket)
+      : TableTranslator(ticket),
+        is_cloud_history_(ticket.name_space == "cloud_history") {}
   an<Translation> Query(const string& input, const Segment& segment) override {
+    // custom_phrase shares this component and must stay available for short
+    // Wubi codes; only cloud history follows cloud-query eligibility.
+    if (is_cloud_history_ &&
+        !CloudHistoryEligible(segment.HasTag("abc"), segment.HasTag("smart_pinyin"),
+                              segment.HasTag("reverse_lookup")))
+      return nullptr;
     string code = segment.HasTag("reverse_lookup")
         ? SegmentCode(engine_, engine_->context()->input(), segment) : input;
-    return TableTranslator::Query(code, segment);
+    auto translation = TableTranslator::Query(code, segment);
+    if (is_cloud_history_ && translation) {
+      const auto& blocked = blocklist_.Load();
+      if (!blocked.empty()) {
+        translation = New<BlockedTranslation>(translation, blocked);
+      }
+    }
+    return translation;
   }
+
+ private:
+  bool is_cloud_history_;
+  CloudHistoryBlocklist blocklist_;
+};
+
+// Control+Shift+Up boosts the highlighted candidate's own user dictionary.
+// The candidate language is named after the user dictionary (wubi86,
+// wubi86_smart_pinyin, wubi86_cloud_history, custom_phrase, ...), so the same
+// learning record that Rime would update on commit is incremented in place.
+class CandidateBoostProcessor : public Processor {
+ public:
+  explicit CandidateBoostProcessor(const Ticket& ticket) : Processor(ticket) {
+    if (!engine_ || !engine_->schema()) return;
+    Config* config = engine_->schema()->config();
+    config->GetInt("cloud_pinyin/boost_commits", &commits_);
+    commits_ = std::clamp(commits_, 1, 1000);
+    config->GetString("cloud_history/user_dict", &fallback_dict_);
+  }
+  ProcessResult ProcessKeyEvent(const KeyEvent& key_event) override {
+    if (key_event.release() || key_event.keycode() != XK_Up ||
+        !key_event.ctrl() || !key_event.shift() || key_event.alt() ||
+        key_event.super() || !engine_)
+      return kNoop;
+    Context* ctx = engine_->context();
+    if (!ctx || !ctx->IsComposing() || ctx->composition().empty())
+      return kNoop;
+    auto candidate = ctx->GetSelectedCandidate();
+    if (!candidate) return kNoop;
+    auto genuine = Candidate::GetGenuineCandidate(candidate);
+    auto phrase = As<Phrase>(genuine);
+    string dict_name;
+    DictEntry entry;
+    if (phrase && phrase->language()) {
+      dict_name = phrase->language()->name();
+      entry = phrase->entry();
+    } else {
+      // Pure cloud candidates have no language; remember them in cloud history.
+      dict_name = fallback_dict_.empty() ? "wubi86_cloud_history" : fallback_dict_;
+      entry.text = candidate->text();
+    }
+    if (dict_name == "custom_phrase") return kNoop;  // stabledb is read-only.
+    const Segment& segment = ctx->composition().back();
+    if (entry.custom_code.empty()) {
+      entry.custom_code = ctx->input().substr(segment.start, segment.end - segment.start) + " ";
+    }
+    auto* component = UserDictionary::Require("user_dictionary");
+    if (!component) return kNoop;
+    auto* user_dicts = static_cast<UserDictionaryComponent*>(component);
+    the<UserDictionary> user_dict(user_dicts->Create(dict_name, "userdb"));
+    if (!user_dict) return kNoop;
+    user_dict->Load();
+    if (!user_dict->loaded()) return kNoop;
+    user_dict->NewTransaction();
+    user_dict->UpdateEntry(entry, commits_);
+    user_dict->CommitPendingTransaction();
+    // Also write an independent high-priority dictionary. Learning commits in
+    // the source dictionary cannot reliably outrank a high-frequency table
+    // entry, so the shortcut needs its own initial_quality to promote the word.
+    if (dict_name != "wubi86_boost") {
+      the<UserDictionary> boost(user_dicts->Create("wubi86_boost", "userdb"));
+      if (boost) {
+        boost->Load();
+        if (boost->loaded()) {
+          boost->NewTransaction();
+          boost->UpdateEntry(entry, commits_);
+          boost->CommitPendingTransaction();
+        }
+      }
+    }
+    ctx->RefreshNonConfirmedComposition();
+    return kAccepted;
+  }
+
+ private:
+  int commits_ = 10;
+  string fallback_dict_;
 };
 
 class State : public std::enable_shared_from_this<State> {
@@ -580,6 +838,8 @@ static void rime_cloud_pinyin_initialize() {
   registry.Register("cloud_pinyin_processor", new rime::Component<cloud_pinyin::CloudProcessor>);
   registry.Register("cloud_table_translator", new rime::Component<cloud_pinyin::CloudTableTranslator>);
   registry.Register("mixed_pinyin_translator", new rime::Component<cloud_pinyin::MixedPinyinTranslator>);
+  registry.Register("cloud_pinyin_boost_processor", new rime::Component<cloud_pinyin::CandidateBoostProcessor>);
+  registry.Register("cloud_history_filter", new rime::Component<cloud_pinyin::CloudHistoryFilter>);
 }
 static void rime_cloud_pinyin_finalize() {}
 RIME_REGISTER_MODULE(cloud_pinyin)

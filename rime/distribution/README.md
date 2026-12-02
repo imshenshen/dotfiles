@@ -19,4 +19,4 @@
 
 `custom_phrase.txt` 在包内是空的个人词典模板。个人词条、`mixed_user_dictionary.json`、`*.userdb`、`installation.yaml`、`user.yaml`、Keychain 和机器身份绝不进入 PKG 或 Git。
 
-安装脚本只在安装事务外安排 `SourceRecovery` 输入源恢复/首次注册；不在 postinstall 中编译 Rime 数据或写用户目录。完整构建和签名见仓库 `rime/docs/build.md`。
+安装脚本安排 `SourceRecovery` 在安装事务结束后恢复输入源或完成首次注册。升级保留用户的输入源列表。升级前正在使用鼠须管时，恢复到鼠须管。若只启用了鼠须管，当前进程继续运行，新版本在下次启动时加载。`SingleInputSource=true` 的 v4 构建支持只保留鼠须管。旧版多模式构建仍需另一个拉丁键盘用于安全输入。完整构建和签名见仓库 `rime/docs/build.md`。

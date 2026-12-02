@@ -21,7 +21,7 @@
 }
 ```
 
-从 `security find-identity -v -p basic` 核对名称和 Team ID。不要写密码、私钥、API Key 或 Token。
+从 `security find-identity -v -p codesigning` 核对名称和 Team ID。不要写密码、私钥、API Key 或 Token。
 
 首次申请 Installer 证书时，可用一次性的 `rime/native/signing/create_installer_csr.swift` 在本机生成私钥和公开 CSR；它不属于构建路径，生成后按 Apple Developer 门户流程签发并导入证书。不要把生成的私钥导出到仓库或聊天。
 
@@ -73,5 +73,6 @@ bash rime/tools/notarize_squirrel.sh \
 - **钥匙串提示签名私钥**：在系统窗口允许当前终端/构建进程使用；不要导出私钥。
 - **`security find-identity` 返回 0**：先在普通 GUI 终端确认，受限 SSH/沙箱环境可能读不到登录钥匙串。
 - **公证凭证不可用**：运行 `configure_notarization.sh` 或解锁 Keychain 后重试；不要用环境变量把密码放进命令历史。
+- **`No Keychain password item found for profile`**：`release.json` 里有 profile 名但 Keychain 项缺失。`package_squirrel.sh` 可能已经生成签名的 `dist/` PKG，但未公证，不能正式分发；重新运行 `configure_notarization.sh` 存好凭证后再打包。
 - **Gatekeeper 不接受**：先检查 PKG 是否被装订、是否被重新打包改变哈希，再检查签名身份和 Apple 公证状态。
 - **更新后权限/Keychain 失效**：从临时签名迁移到同身份正式签名可能要求一次重新授权；不要通过重置全部 TCC 或放宽钥匙串权限掩盖问题。

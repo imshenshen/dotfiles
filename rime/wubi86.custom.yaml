@@ -13,7 +13,7 @@ patch:
         db_class: stabledb
         enable_completion: false
         enable_sentence: false
-        initial_quality: 1000 # 自定义词始终排在普通本地和云候选前
+        initial_quality: 10000000000 # 大于五笔词库最大权重（4.25e9），确保自定义词置顶
         tags: [abc, smart_pinyin, reverse_lookup]
     # 添加用户词典
     "engine/translators/@next": cloud_table_translator@custom_phrase
@@ -37,15 +37,22 @@ patch:
         - affix_segmentor@smart_pinyin
         - punct_segmentor
         - fallback_segmentor
+    # 快捷键提升的候选写入独立高优先级词典。MergedTranslation 只比较相邻
+    # 翻译器，高优先级翻译器必须放在最前，否则 quality 再高也不会被选中。
+    "engine/translators/@before 0": cloud_table_translator@boost
     "engine/translators/+":
         - mixed_pinyin_translator@smart_pinyin
         - cloud_table_translator@cloud_history
     "engine/filters/+":
         - cloud_pinyin_filter
+        # 按 (输入编码, 文本) 过滤被屏蔽的云历史词，覆盖所有翻译器。
+        - cloud_history_filter
         - uniquifier
     "engine/processors/@before 0": cloud_pinyin_processor
     # 直接提交 ` # % *；见 lua/slash_literal.lua。
     "engine/processors/@before 2": "lua_processor@*slash_literal"
+    # 选中候选后按 Control+Shift+Up，提高该词在所属用户词典中的学习权重。
+    "engine/processors/@before 5": cloud_pinyin_boost_processor
     "switches/+":
         - name: cloud_pinyin
           reset: 1
@@ -56,6 +63,8 @@ patch:
         empty_ttl_seconds: 15
         cache_capacity: 256
         max_candidates: 5
+        # Control+Shift+Up 每次增加的 commit 数；越大排序变化越快。
+        boost_commits: 10
         providers:
             - name: sogou
               enabled: true
@@ -82,6 +91,15 @@ patch:
         enable_sentence: true
         enable_completion: true
         initial_quality: -1 # 短码先列五笔，拼音仍参与顶字保护
+    boost:
+        dictionary: ""
+        user_dict: wubi86_boost
+        db_class: userdb
+        tags: [abc, smart_pinyin, reverse_lookup]
+        enable_completion: false
+        enable_sentence: false
+        # 与 custom_phrase 同级：快捷键提升的词直接排在所有本地候选前。
+        initial_quality: 10000000000
     wubi_mixed:
         fifth_code_auto_commit: true
     "menu/page_size": 4

@@ -104,6 +104,16 @@ inline bool ValidPinyin(const std::string& code) {
   });
 }
 
+// Cloud history shares the eligibility rules of cloud queries themselves.
+// Short mixed input keeps the "abc" tag so Wubi and pinyin candidates coexist;
+// its legacy history entries must not resurface now that the helper prism has
+// no initial abbreviations. Long pinyin and explicit zz lookup stay eligible.
+inline bool CloudHistoryEligible(bool has_abc, bool has_smart_pinyin,
+                                 bool has_reverse_lookup) {
+  if (has_abc && !has_reverse_lookup) return false;
+  return has_smart_pinyin || has_reverse_lookup;
+}
+
 // The third Sogou field is a list of uint16 syllable end offsets. Only accept
 // candidates whose last offset consumes the entire request, not a prefix.
 struct SogouWord {

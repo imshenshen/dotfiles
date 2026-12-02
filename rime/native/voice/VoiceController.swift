@@ -37,6 +37,7 @@ import AVFoundation
   public func activate() { VoiceSession.shared.attach(self) }
   public func handle(_ event: NSEvent) -> Bool { activate(); return VoiceSession.shared.handle(event, context: self) }
   @objc public func toggle() { activate(); VoiceSession.shared.toggle() }
+  @objc public func cancel() { VoiceSession.shared.cancel() }
   public func deactivate() { VoiceSession.shared.detach(self) }
   @objc public func showPreferences() { VoicePreferences.shared.show() }
 }

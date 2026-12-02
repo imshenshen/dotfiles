@@ -221,9 +221,9 @@ extension RimeVoiceUI {
     scroll.documentView = table; root.addSubview(scroll)
     message.frame = NSRect(x: 20, y: 53, width: 820, height: 36); message.autoresizingMask = [.width]
     message.font = .systemFont(ofSize: 11); message.maximumNumberOfLines = 2; root.addSubview(message)
-    for (title, action, x) in [("添加", #selector(add), 20.0), ("删除所选", #selector(remove), 115.0), ("从豆包合并…", #selector(importDoubao), 255.0), ("推送到豆包…", #selector(pushDoubao), 410.0), ("保存并部署", #selector(save), 700.0)] {
+    for (title, action, x) in [("添加", #selector(add), 20.0), ("删除所选", #selector(remove), 115.0), ("从豆包合并…", #selector(importDoubao), 255.0), ("推送到豆包…", #selector(pushDoubao), 410.0), ("云历史…", #selector(openCloudHistory), 560.0), ("保存并部署", #selector(save), 700.0)] {
       let button = NSButton(title: title, target: self, action: action); button.bezelStyle = .rounded
-      button.frame = NSRect(x: x, y: 14, width: x == 20 ? 90 : x == 115 ? 120 : 140, height: 32); if x == 700 { button.autoresizingMask = [.minXMargin] }; root.addSubview(button)
+      button.frame = NSRect(x: x, y: 14, width: x == 20 ? 90 : x == 115 ? 120 : x == 560 ? 120 : 140, height: 32); if x == 700 { button.autoresizingMask = [.minXMargin] }; root.addSubview(button)
     }
   }
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -285,6 +285,11 @@ extension RimeVoiceUI {
       self?.message.stringValue = result
     }
   }
+  @objc private func openCloudHistory() {
+    // Keep this file testable without the cloud-history UI target.
+    NotificationCenter.default.post(name: .init("SquirrelOpenCloudHistory"), object: nil)
+  }
+
   @objc private func add() {
     rows.append(.init(output: "", code: "", weight: "", spoken: "")); table.reloadData()
     table.selectRowIndexes(IndexSet(integer: rows.count-1), byExtendingSelection: false); table.editColumn(0, row: rows.count-1, with: nil, select: true)

@@ -15,7 +15,7 @@
 xcode-select -p          # 应指向 Xcode.app/Contents/Developer
 xcodebuild -version
 cmake --version
-security find-identity -v -p basic
+security find-identity -v -p codesigning
 ```
 
 首次在本机配置公证：
@@ -40,11 +40,11 @@ bash rime/tools/build_squirrel.sh
 
 脚本默认固定上游提交 `0cd71a6130a5866b0ae6ba0494929ebdc8211194`。它会：
 
-1. 恢复/检查 `.build/squirrel` 工作树，重新应用 `native/squirrel/` 的五个补丁。
+1. 恢复/检查 `.build/squirrel` 工作树，重新应用 `native/squirrel/` 的六个补丁。
 2. 运行上游 `action-install.sh` 获取固定依赖和 plum preset。
 3. `build_voice.sh` 编译双架构 `RimeVoice.app` 和 `libRimeVoiceBridge.dylib`。
 4. `build_cloud_plugin.sh` 编译双架构云候选插件，并复制默认数据。
-5. `xcodebuild` 生成 `RimeVoice`/Squirrel 前端产物。
+5. `xcodebuild` 生成 Squirrel 前端产物；RimeVoice/云候选已在前面编译。
 6. 写入 `LocalBuild.plist`，预编译 Rime 数据。
 7. 调用 `package_squirrel.sh` 做最终签名、PKG、公证、装订和 Gatekeeper 验证。
 8. 在检测到 Mac 豆包引擎时调用 `build_doubao_push.sh`；失败只警告，不影响 Squirrel 包。
@@ -74,7 +74,7 @@ rime/dist/Squirrel-<version>.pkg
 bash rime/tools/package_squirrel.sh
 ```
 
-它会重新 stage、重新签名、重新生成 PKG 并再次公证；不会重新下载/编译前端，也不会替本机安装。正式发布仍要求 notary profile；缺少时脚本会停止。
+它会重新 stage、重新签名、重新生成 PKG 并再次公证；不会重新下载/编译前端，也不会替本机安装。正式发布仍要求 notary profile。若 `release.json` 已写 profile 名但 Keychain 项缺失，脚本会先完成签名和 PKG，再在公证阶段失败；`dist/` 里的该包未公证，只能用于本机/受控测试，不能正式分发。
 
 ## 4. 发布前测试
 
@@ -119,17 +119,26 @@ bash rime/tools/install_squirrel.sh
 
 脚本会：
 
-- 校验构建件签名；
+- 校验构建件签名并打印 `ReleaseVersion`；
 - 备份当前 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime` 到 `.build/backups/<timestamp>.XXXX/`；
-- 等待鼠须管进程退出；
 - 通过 macOS 管理员认证安装 PKG；
-- 逐字节比较主程序、语音桥、录音助手和云插件。
+- 逐字节比较主程序、输入源恢复助手、语音桥、录音助手和云插件。
 
-它不会修改用户词库内容，不会强制注销，不会自动切换输入源。
+脚本以登录用户运行，以便从该用户的 `HOME` 备份。若 GUI 认证报 `-60007`，可改用终端认证。
+
+```sh
+sudo -v && SQUIRREL_TERMINAL_AUTH=1 bash rime/tools/install_squirrel.sh
+# 或直接：
+sudo installer -pkg rime/.build/squirrel/package/Squirrel.pkg -target /
+```
+
+升级保留用户的输入源列表。若安装前正在用鼠须管，恢复助手会选回鼠须管。仅启用鼠须管时，升级期间保留现有进程，新版本会在鼠须管下次启动时加载，例如下次登录后。安装器维护已有用户词库，注销由用户决定。v4 单源包会把旧的 `.Hans`/`.Hant` 记录迁移为单一父源，迁移前备份到 `~/Library/Application Support/Squirrel/InstallationRecovery/InputSources-before-single-source.plist`。旧 TIS 模式可能缓存到下次登录。
 
 ### 另一台 Mac
 
-复制 `rime/dist/Squirrel-<version>.pkg`，双击安装。安装器只替换 App，保留 `~/Library/Rime`、偏好和 Keychain。首次安装可能需要在系统设置中添加鼠须管；升级通常不需要重新添加。若菜单异常，先保留现场并核对 `LocalBuild.plist`，不要反复重装或删输入源。
+复制 `rime/dist/Squirrel-<version>.pkg`，双击安装。这个入口使用相同的升级恢复助手。安装器替换 App，保留 `~/Library/Rime`、偏好和 Keychain。首次安装可能需要在系统设置中添加鼠须管。若菜单栏异常但系统设置列表和实际输入正常，按 `TextInputMenuAgent` 显示缓存处理（重启代理或下次登录后复查），同时核对 `LocalBuild.plist`。
+
+清理 U.S.（或受控清理豆包/SCIM）时，使用 `rime/tools/build_input_source_cleanup.sh` 构建后运行 `InputSourceCleanup --dry-run` 预览，再 `--apply` 应用。默认 `--apply` 只在 ABC 仍启用时删除 U.S.，保留 ABC 和其他源；`--all-non-rime` 仅在明确需要时使用。工具会先备份，失败时明确提示改用系统设置。`SingleInputSource=true` 的 v4 构建中鼠须管是 ASCII-capable，1Password/普通密码框不会切走；但 macOS 锁屏/登录界面仍使用系统内置拉丁布局，System Settings 也可能不允许删除最后一个拉丁键盘布局。需要用 `--all-non-rime` 强制删除时，注销后复查 U.S. 是否回填。旧版多模式构建**至少保留一个拉丁键盘（推荐 U.S.）**，否则密码/安全输入没有底座。
 
 首次使用语音需要各自授予麦克风和辅助功能（辅助功能已授权时不要求输入监控），并在本机保存自己的豆包/OSS 凭证。
 

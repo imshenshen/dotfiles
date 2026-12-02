@@ -42,5 +42,16 @@ int main() {
   bad[32] = 0xff; assert(DecodeSogou(bad.data(), bad.size()).empty());
   assert(ValidPinyin("zhongguo") && ValidPinyin("xi'an"));
   assert(!ValidPinyin("http://foo") && !ValidPinyin("foo bar"));
-  std::cout << "PASS: custom-first round robin, deduplication, TTL, LRU, cache key isolation, binary response bounds\n";
+
+  // Short mixed codes keep "abc", so legacy cloud-history entries such as
+  // wftc/违法停车 and im/IM must not surface there. Long pinyin and zz lookup
+  // remain eligible.
+  assert(!CloudHistoryEligible(true, true, false));
+  assert(!CloudHistoryEligible(true, false, false));
+  assert(!CloudHistoryEligible(false, false, false));
+  assert(CloudHistoryEligible(false, true, false));
+  assert(CloudHistoryEligible(false, false, true));
+  assert(CloudHistoryEligible(true, true, true));
+
+  std::cout << "PASS: custom-first round robin, deduplication, TTL, LRU, cache key isolation, binary response bounds, cloud-history eligibility\n";
 }

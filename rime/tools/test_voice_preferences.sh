@@ -42,6 +42,10 @@ xcrun swiftc "${flags[@]}" "${src}/VoiceHistory.swift" "${root}/rime/tests/voice
 "${out}/voice-history-test"
 xcrun swiftc "${flags[@]}" "${src}/VoiceEditing.swift" "${src}/VoiceTranscript.swift" "${root}/rime/tests/voice_inline_delivery_test.swift" -o "${out}/voice-inline-delivery-test"
 "${out}/voice-inline-delivery-test"
+xcrun swiftc "${flags[@]}" "${src}/VoiceTextFormatter.swift" "${src}/RimeSync.swift" \
+  "${src}/RimeDictionarySync.swift" "${src}/RimeSyncService.swift" "${src}/CloudHistoryStore.swift" \
+  "${root}/rime/tests/cloud_history_test.swift" -o "${out}/cloud-history-test"
+"${out}/cloud-history-test"
 
 bash "${root}/rime/tools/test_cloud_core.sh"
 
@@ -50,3 +54,6 @@ python3 -m unittest discover -s "${root}/rime/tests" -p 'test_doubao_sync_state.
 bash "${root}/rime/tools/test_slash_palette.sh"
 
 bash "${root}/rime/tools/test_rime_sync.sh"
+
+bash "${root}/rime/tools/test_source_recovery.sh"
+bash "${root}/rime/tools/test_input_source_cleanup.sh"

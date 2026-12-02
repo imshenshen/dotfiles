@@ -221,6 +221,45 @@ final class RimeSyncStubURLProtocol: URLProtocol {
       preconditionFailure("path traversal accepted")
     } catch RimeSyncError.invalidDocument {}
 
+    // A tombstone in one installation snapshot must survive a remote positive
+    // snapshot for another installation; otherwise the next sync revives it.
+    let tombRoot = try tempDir("userdb-tombstone")
+    let tombA = tombRoot.appendingPathComponent("sync/inst-a", isDirectory: true)
+    let tombB = tombRoot.appendingPathComponent("sync/inst-b", isDirectory: true)
+    try FileManager.default.createDirectory(at: tombA, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: tombB, withIntermediateDirectories: true)
+    let tombHeader = "# Rime user dictionary\n#@/db_name\twubi86_cloud_history\n#@/db_type\tuserdb\n"
+    try Data((tombHeader + "im \tIM\tc=-1 d=22.2562 t=73\n").utf8)
+      .write(to: tombA.appendingPathComponent("wubi86_cloud_history.userdb.txt"))
+    let remotePositive = tombHeader + "im \tIM\tc=35 d=29.5613 t=96\n"
+    _ = try RimeSyncUserDB.apply([.init(path: "inst-b/wubi86_cloud_history.userdb.txt",
+                                       content: remotePositive,
+                                       modifiedAt: Date().timeIntervalSince1970 + 10)],
+                                 to: tombRoot)
+    let tombResult = try String(
+      contentsOf: tombB.appendingPathComponent("wubi86_cloud_history.userdb.txt"), encoding: .utf8)
+    precondition(tombResult.contains("c=-1") && !tombResult.contains("c=35"))
+
+    // Cloud-history blocklist: newest edit wins, the active text file feeds the
+    // plugin, and pre-blocklist documents still decode.
+    let blockRoot = try tempDir("userdb-blocklist")
+    let blocks = try RimeSyncBlocklist.merge(
+      local: [.init(text: "IM", blocked: true, updatedAt: 10)],
+      remote: [.init(text: "IM", blocked: false, updatedAt: 9),
+               .init(text: "旧词", blocked: true, updatedAt: 5)])
+    precondition(blocks.contains(.init(text: "IM", blocked: true, updatedAt: 10)))
+    precondition(blocks.contains(.init(text: "旧词", blocked: true, updatedAt: 5)))
+    try RimeSyncBlocklist.write(blocks, in: blockRoot)
+    let activeBlocks = try RimeSyncBlocklist.readActive(in: blockRoot)
+    precondition(activeBlocks == ["IM", "旧词"].sorted())
+    let oldDocument = #"{"schema":1,"deviceID":"x","updatedAt":1,"records":[],"userdbSnapshots":[]}"#
+    let decoded = try JSONDecoder().decode(RimeSyncDocument.self, from: Data(oldDocument.utf8))
+    precondition(decoded.cloudHistoryBlocked.isEmpty)
+    let unblocked = try RimeSyncBlocklist.merge(
+      local: [.init(text: "IM", blocked: true, updatedAt: 10)],
+      remote: [.init(text: "IM", blocked: false, updatedAt: 11)])
+    precondition(unblocked == [.init(text: "IM", blocked: false, updatedAt: 11)])
+
     // OSS client conditional requests and in-memory multi-machine sync.
     RimeSyncStubURLProtocol.objects = [:]
     RimeSyncStubURLProtocol.requests = []
@@ -273,22 +312,84 @@ final class RimeSyncStubURLProtocol: URLProtocol {
     let remoteData = RimeSyncStubURLProtocol.objects.values.first!.data
     precondition(remoteData.range(of: Data("甲".utf8)) == nil)
 
+    // A repeated sync must neither rewrite local files nor request deployment.
+    // In particular, server timestamps must not be compared to on-disk zeros.
+    let phraseBefore = try Data(contentsOf: RimeDictionaryFiles.phraseURL(in: machineA))
+    let metadataBefore = try Data(contentsOf: RimeDictionaryFiles.metadataURL(in: machineA))
+    let unchanged = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
+      configuration: config, client: clientA, syncUserDB: false, rimeSync: nil)
+    precondition(!unchanged.localChanged && !unchanged.requiresDeploy)
+    let phraseAfter = try Data(contentsOf: RimeDictionaryFiles.phraseURL(in: machineA))
+    let metadataAfter = try Data(contentsOf: RimeDictionaryFiles.metadataURL(in: machineA))
+    precondition(phraseAfter == phraseBefore && metadataAfter == metadataBefore)
+
+    // Remote voice-only metadata updates are saved without redeploying Rime.
+    var editedB = try RimeDictionaryFiles.load(in: machineB)
+    var voiceRecords = Array(try RimeDictionaryFiles.records(from: editedB).values)
+    let index = voiceRecords.firstIndex { $0.output == "甲" }!
+    voiceRecords[index].spoken = "语音别名"
+    voiceRecords[index].hotword = true
+    try RimeDictionaryFiles.write(records: voiceRecords, to: editedB, in: machineB, backupDirectory: nil)
+    _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineB, supportDirectory: supportB,
+      configuration: config, client: clientB, syncUserDB: false, rimeSync: nil)
+    let voiceOnly = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
+      configuration: config, client: clientA, syncUserDB: false, rimeSync: nil)
+    precondition(voiceOnly.localChanged && !voiceOnly.requiresDeploy)
+    editedB = try RimeDictionaryFiles.load(in: machineB)
+    voiceRecords = Array(try RimeDictionaryFiles.records(from: editedB).values)
+    voiceRecords[voiceRecords.firstIndex { $0.output == "甲" }!].weight = "200"
+    try RimeDictionaryFiles.write(records: voiceRecords, to: editedB, in: machineB, backupDirectory: nil)
+    _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineB, supportDirectory: supportB,
+      configuration: config, client: clientB, syncUserDB: false, rimeSync: nil)
+    let phraseChanged = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
+      configuration: config, client: clientA, syncUserDB: false, rimeSync: nil)
+    precondition(phraseChanged.localChanged && phraseChanged.requiresDeploy)
+
+    // A busy input session aborts without publishing an incomplete sync.
+    let putsBeforeBusy = RimeSyncStubURLProtocol.requests.filter {
+      $0.httpMethod == "PUT" && $0.url?.path == "/" + config.documentPath
+    }.count
+    do {
+      _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
+        configuration: config, client: clientA, syncUserDB: true, rimeSync: { false })
+      preconditionFailure("busy session should defer sync")
+    } catch RimeSyncError.inputBusy {}
+    precondition(RimeSyncStubURLProtocol.requests.filter {
+      $0.httpMethod == "PUT" && $0.url?.path == "/" + config.documentPath
+    }.count == putsBeforeBusy)
+
     // Userdb snapshot carried in the encrypted bundle.
     let userSyncB = machineB.appendingPathComponent("sync/inst-b", isDirectory: true)
     try FileManager.default.createDirectory(at: userSyncB, withIntermediateDirectories: true)
-    try Data("snapshot".utf8).write(to: userSyncB.appendingPathComponent("wubi86.userdb.txt"))
     _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineB, supportDirectory: supportB,
-      configuration: config, client: clientB, syncUserDB: true, rimeSync: { true })
+      configuration: config, client: clientB, syncUserDB: true, rimeSync: {
+        // Snapshot becomes available only after asynchronous maintenance ends.
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        try! Data("snapshot".utf8).write(to: userSyncB.appendingPathComponent("wubi86.userdb.txt"))
+        return true
+      })
     _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
       configuration: config, client: clientA, syncUserDB: true, rimeSync: { true })
     let downloaded = machineA.appendingPathComponent("sync/inst-b/wubi86.userdb.txt")
     let downloadedText = try String(contentsOf: downloaded, encoding: .utf8)
     precondition(downloadedText == "snapshot")
 
+    // Cloud-history blocklist follows the same encrypted document and reaches
+    // the other machine's active text file for the plugin.
+    try RimeSyncBlocklist.write(
+      [.init(text: "IM", blocked: true, updatedAt: Date().timeIntervalSince1970)], in: machineA)
+    _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineA, supportDirectory: supportA,
+      configuration: config, client: clientA, syncUserDB: false, rimeSync: nil)
+    _ = try await RimeSyncRunner.synchronize(rimeDirectory: machineB, supportDirectory: supportB,
+      configuration: config, client: clientB, syncUserDB: false, rimeSync: nil)
+    let syncedBlocks = try RimeSyncBlocklist.readActive(in: machineB)
+    precondition(syncedBlocks == ["IM"])
+
     precondition(RimeSyncStubURLProtocol.objects["/" + config.prefix + "/sync.lock"]
       .flatMap { String(data: $0.data, encoding: .utf8) }?.contains("\"released\"") == true)
     precondition(RimeSyncStubURLProtocol.requests.allSatisfy { $0.httpMethod != "DELETE" })
 
+    print("PASS: no-op sync, voice-only versus phrase deploy, busy deferral, awaited learning snapshots")
     print("PASS: OSS signature/encryption; dictionary roundtrip/comments; merge add/edit/delete/tombstone/re-add/conflict; userdb path validation and encrypted two-machine sync; DELETE-free lock and connection probe")
   }
 }

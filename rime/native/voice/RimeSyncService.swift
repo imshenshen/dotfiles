@@ -6,6 +6,7 @@ struct RimeSyncOutcome {
   var records: Int
   var conflicts: Int
   var localChanged: Bool
+  var requiresDeploy: Bool
   var userDBFiles: Int
   var userDBError: String?
 }
@@ -14,7 +15,7 @@ struct RimeSyncOutcome {
 enum RimeSyncRunner {
   static func synchronize(rimeDirectory: URL, supportDirectory: URL,
                           configuration: OSSConfiguration, client: OSSSyncClient,
-                          syncUserDB: Bool, rimeSync: (() -> Bool)?,
+                          syncUserDB: Bool, rimeSync: (() async -> Bool)?,
                           now: Date = Date()) async throws -> RimeSyncOutcome {
     try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
@@ -48,7 +49,7 @@ enum RimeSyncRunner {
 
   private static func synchronizedBody(rimeDirectory: URL, supportDirectory: URL,
                                        configuration: OSSConfiguration, client: OSSSyncClient,
-                                       syncUserDB: Bool, rimeSync: (() -> Bool)?,
+                                       syncUserDB: Bool, rimeSync: (() async -> Bool)?,
                                        now: Date, state: RimeSyncState,
                                        local initialLocal: RimeDictionarySnapshot,
                                        stateURL: URL) async throws -> RimeSyncOutcome {
@@ -63,14 +64,26 @@ enum RimeSyncRunner {
     try validate(remoteDocument)
 
     let merge = try RimeSyncMerge.merge(local: local, state: state, remote: remoteDocument, now: now)
-    var userDBError: String?
+    let localBlocked: [RimeSyncBlock]
+    do {
+      localBlocked = try RimeSyncBlocklist.readRecords(in: rimeDirectory)
+    } catch {
+      throw RimeSyncError.invalidDocument
+    }
+    let blocked = try RimeSyncBlocklist.merge(
+      local: localBlocked, remote: remoteDocument?.cloudHistoryBlocked ?? [])
+    var blockedChanged = false
+    if blocked != localBlocked {
+      try RimeSyncBlocklist.write(blocked, in: rimeDirectory)
+      blockedChanged = true
+    }
+    let userDBError: String? = nil
     var userDBSnapshots: [RimeSyncUserDBSnapshot]
     var userDBChanged = false
     if syncUserDB, let rimeSync {
       let applied = try RimeSyncUserDB.apply(remoteDocument?.userdbSnapshots ?? [], to: rimeDirectory)
       userDBChanged = applied
-      let ok = rimeSync()
-      if !ok { userDBError = "学习词库同步失败" }
+      guard await rimeSync() else { throw RimeSyncError.inputBusy }
       userDBSnapshots = try RimeSyncUserDB.collect(in: rimeDirectory)
       if userDBSnapshots != (remoteDocument?.userdbSnapshots ?? []) { userDBChanged = true }
     } else {
@@ -78,10 +91,13 @@ enum RimeSyncRunner {
     }
 
     let document = RimeSyncDocument(deviceID: state.deviceID, updatedAt: now.timeIntervalSince1970,
-                                    records: merge.records, userdbSnapshots: userDBSnapshots)
+                                    records: merge.records, userdbSnapshots: userDBSnapshots,
+                                    cloudHistoryBlocked: blocked)
     try validate(document)
     let needsPut = remoteDocument == nil || document.records != remoteDocument?.records ||
-      document.userdbSnapshots != remoteDocument?.userdbSnapshots || merge.localChanged || userDBChanged
+      document.userdbSnapshots != remoteDocument?.userdbSnapshots ||
+      document.cloudHistoryBlocked != remoteDocument?.cloudHistoryBlocked ||
+      merge.localChanged || userDBChanged || blockedChanged
     var etag = remoteObject?.etag
     if needsPut {
       guard ((try? Data(contentsOf: RimeDictionaryFiles.phraseURL(in: rimeDirectory))) ?? Data()) == local.phraseData,
@@ -95,6 +111,7 @@ enum RimeSyncRunner {
 
     let backup = supportDirectory.appendingPathComponent("backups",
       isDirectory: true).appendingPathComponent(String(Int(now.timeIntervalSince1970)))
+    let phrasesBefore = RimeDictionaryFiles.phraseEntries(in: local)
     if merge.localChanged {
       try RimeDictionaryFiles.write(records: merge.records, to: local, in: rimeDirectory,
                                     backupDirectory: backup)
@@ -116,6 +133,7 @@ enum RimeSyncRunner {
     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateURL.path)
     return RimeSyncOutcome(remoteETag: etag, records: merge.records.filter { !$0.deleted }.count,
                            conflicts: merge.conflicts, localChanged: merge.localChanged,
+                           requiresDeploy: phrasesBefore != RimeDictionaryFiles.phraseEntries(in: local),
                            userDBFiles: userDBSnapshots.count, userDBError: userDBError)
   }
 
@@ -126,6 +144,7 @@ enum RimeSyncRunner {
           document.userdbSnapshots.count <= RimeSyncUserDB.maxFiles else {
       throw RimeSyncError.invalidDocument
     }
+    try RimeSyncBlocklist.validate(document.cloudHistoryBlocked)
     var total = 0
     for snapshot in document.userdbSnapshots {
       guard RimeSyncUserDB.validPath(snapshot.path),
@@ -150,7 +169,7 @@ final class RimeSyncService: NSObject {
 
   private let rimeDirectory: URL
   private let supportDirectory: URL
-  private var rimeSync: (() -> Bool)?
+  private var rimeSync: (() async -> Bool)?
   private var timer: Timer?
   private var dictionaryObservers: [NSObjectProtocol] = []
   private var scheduledTask: Task<Void, Never>?
@@ -167,7 +186,7 @@ final class RimeSyncService: NSObject {
     super.init()
   }
 
-  func start(rimeSync: @escaping () -> Bool) {
+  func start(rimeSync: @escaping () async -> Bool) {
     self.rimeSync = rimeSync
     if dictionaryObservers.isEmpty {
       let center = NotificationCenter.default
@@ -201,6 +220,13 @@ final class RimeSyncService: NSObject {
       guard !self.dictionaryEditing else { return }
       await self.runSync()
     }
+  }
+
+  // Apply local userdb snapshots without touching OSS. The cloud-history
+  // editor uses this after writing wubi86_cloud_history.userdb.txt.
+  func applyUserDBSnapshotsNow() async -> Bool {
+    guard let rimeSync else { return false }
+    return await rimeSync()
   }
 
   func syncNow(completion: ((Result<RimeSyncOutcome, Error>) -> Void)? = nil) {
@@ -249,7 +275,7 @@ final class RimeSyncService: NSObject {
       let outcome = try await task.value
       syncing = false
       lastSyncAt = Date()
-      if outcome.localChanged {
+      if outcome.requiresDeploy {
         DistributedNotificationCenter.default().postNotificationName(
           .init("SquirrelReloadNotification"), object: nil, userInfo: nil, deliverImmediately: true)
       }
@@ -262,6 +288,7 @@ final class RimeSyncService: NSObject {
     } catch {
       syncing = false
       setStatus(error.localizedDescription)
+      if case RimeSyncError.inputBusy = error { schedule(after: 3) }
       return .failure(error)
     }
   }

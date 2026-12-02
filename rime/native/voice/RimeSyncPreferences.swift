@@ -258,7 +258,7 @@ final class RimeSyncPreferences: NSObject, NSWindowDelegate {
 @MainActor
 public enum RimeSyncUI {
   private static var settingsObserver: NSObjectProtocol?
-  public static func startServices(rimeSync: @escaping () -> Bool) {
+  public static func startServices(rimeSync: @escaping () async -> Bool) {
     RimeSyncService.shared.start(rimeSync: rimeSync)
     guard settingsObserver == nil else { return }
     settingsObserver = DistributedNotificationCenter.default().addObserver(
