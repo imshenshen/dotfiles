@@ -56,4 +56,18 @@ final class RenderingTests: XCTestCase {
         button.draw(button.bounds)
         XCTAssertEqual(button.textLayoutBuildCount, 2)
     }
+
+    func testAttentionIndicatorDoesNotInvalidateTextLayout() {
+        let surface = SpaceSurface(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        let space = Space(id: 1, index: 1, label: "Code", display: 1, focused: false, visible: false, fullscreen: false)
+        let button = SpaceButton(space: space, pick: { _, _ in }, setLayout: { _, _ in }, settings: {})
+        button.frame = NSRect(x: 0, y: 0, width: 90, height: 20)
+        button.surface = surface; surface.addSubview(button)
+        button.setAttention(true)
+        XCTAssertTrue(button.hasAttention)
+        XCTAssertTrue(button.toolTip?.contains("Codex 有待处理会话") == true)
+        XCTAssertEqual(button.textLayoutBuildCount, 0)
+        button.setAttention(false)
+        XCTAssertFalse(button.hasAttention)
+    }
 }

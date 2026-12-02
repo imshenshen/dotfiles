@@ -21,7 +21,7 @@ yabai -m config window_gap                   06
 # 目前只有后加的窗口可以，其他已有的窗口sub-layer还是below
 yabai -m rule --add app=".*" sub-layer=normal
 
-# 设置空间
+# 拓扑稳定后恢复名称；不按临时屏幕数量删建或搬移 Space。
 $HOME/.config/yabai/resetPadding.sh
 $HOME/.config/yabai/arrangeSpace.sh
 $HOME/.config/yabai/configSpace.sh
@@ -33,9 +33,11 @@ topBarApp='^(JetBrains Toolbox)$'
 yabai -m rule --add app="${otherApp}" manage=off
 yabai -m rule --add app="${topBarApp}" manage=off
 
-yabai -m rule --add app="ME" title="图片.+" manage=off
+# 京 ME 图片预览先以 pools.html 创建，随后改名为“图片”。
+yabai -m rule --add label=local.yabai.jingme.image app="^京ME$" title="^pools[.]html$|^图片" manage=off
 yabai -m rule --add app="微信" manage=off
 yabai -m rule --add app="Shotter" manage=off
+yabai -m rule --add app="远程桌面" manage=off
 
 ## 没有正确Sub Window的App
 subWindowApp='^(Mail|邮件|Airmail|WeChat|微信|企业咚咚|ME|Arc)$'
@@ -51,10 +53,10 @@ yabai -m rule --add app="iTerm2" title=Half.+ manage=off opacity=1
 ## Finder被杀后重新加载配置
 yabai -m signal --add event=dock_did_restart action="sudo yabai --load-sa"
 
-## 显示器变更时，重新安排空间
+## 显示器变更时，等待拓扑稳定后恢复名称，保持桌面身份和顺序。
 should_arrange_space_events=("display_added" "display_removed" "display_moved" "display_resized")
 for event in "${should_arrange_space_events[@]}"; do
-  yabai -m signal --add event=$event action="echo '$event' ;$HOME/.config/yabai/resetPadding.sh ;$HOME/.config/yabai/arrangeSpace.sh"
+  yabai -m signal --add event=$event label="local.yabai.space-recovery.$event" action="\"$HOME/.config/yabai/resetPadding.sh\"; \"$HOME/.config/yabai/arrangeSpace.sh\""
 done
 
 ## 当空间内窗口变化时，重新安排窗口

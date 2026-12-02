@@ -15,6 +15,7 @@ enum SpaceLayout: String, CaseIterable {
 }
 
 struct Space: Decodable, Equatable {
+    var uuid: String? = nil
     let id: Int
     let index: Int
     let label: String
@@ -23,7 +24,7 @@ struct Space: Decodable, Equatable {
     let visible: Bool
     let fullscreen: Bool
     enum CodingKeys: String, CodingKey {
-        case id, index, label, display
+        case uuid, id, index, label, display
         case focused = "has-focus", visible = "is-visible", fullscreen = "is-native-fullscreen"
     }
     var name: String { label.isEmpty ? "Space \(index)" : label }

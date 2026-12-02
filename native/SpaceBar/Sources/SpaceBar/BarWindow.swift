@@ -20,8 +20,11 @@ final class SpaceButton: NSButton {
     var pick: (Space, Bool) -> Void
     var setLayout: (Space, SpaceLayout) -> Void
     var settings: () -> Void
+    var bindingMenu: ((Space) -> NSMenu)?
     weak var surface: SpaceSurface?
     private var tracking: NSTrackingArea?
+    private let attentionLayer = CAShapeLayer()
+    private(set) var hasAttention = false
     var hovered = false
     private struct TextLayout {
         let line: CTLine
@@ -42,22 +45,64 @@ final class SpaceButton: NSButton {
     init(space: Space, pick: @escaping (Space, Bool) -> Void, setLayout: @escaping (Space, SpaceLayout) -> Void, settings: @escaping () -> Void) {
         self.space = space; self.pick = pick; self.setLayout = setLayout; self.settings = settings
         super.init(frame: .zero)
+        wantsLayer = true
+        attentionLayer.fillColor = NSColor.systemRed.cgColor
+        attentionLayer.shadowColor = NSColor.systemRed.cgColor
+        attentionLayer.shadowOpacity = 0.65
+        attentionLayer.shadowRadius = 3
+        attentionLayer.shadowOffset = .zero
+        attentionLayer.isHidden = true
+        layer?.addSublayer(attentionLayer)
         isBordered = false; title = ""; target = self; action = #selector(pressed)
+        sendAction(on: .leftMouseDown)
         update(space)
     }
     func update(_ value: Space) {
         if value.name != space.name || value.hint != space.hint { invalidateTextLayout() }
         space = value
-        toolTip = "\(space.index) · \(space.name)\n点击切换 · Option 点击重命名 · 右键管理"
-        setAccessibilityLabel("\(space.name)，Space \(space.index)" + (space.focused ? "，当前焦点" : space.visible ? "，可见" : ""))
+        updateDescriptions()
         needsDisplay = true
+    }
+    func setAttention(_ value: Bool) {
+        guard value != hasAttention else { return }
+        hasAttention = value
+        attentionLayer.isHidden = !value
+        attentionLayer.removeAnimation(forKey: "attentionPulse")
+        if value && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1.0; pulse.toValue = 0.28
+            pulse.duration = 0.75; pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            attentionLayer.add(pulse, forKey: "attentionPulse")
+        }
+        updateDescriptions()
+    }
+    private func updateDescriptions() {
+        let attention = hasAttention ? "\nCodex 有待处理会话" : ""
+        toolTip = "\(space.index) · \(space.name)\(attention)\n点击切换 · Option 点击重命名 · 右键管理"
+        setAccessibilityLabel("\(space.name)，Space \(space.index)" + (space.focused ? "，当前焦点" : space.visible ? "，可见" : "") + (hasAttention ? "，Codex 有待处理会话" : ""))
+    }
+    override func layout() {
+        super.layout()
+        let diameter: CGFloat = 7
+        attentionLayer.frame = bounds
+        attentionLayer.path = CGPath(ellipseIn: CGRect(x: bounds.maxX - diameter - 5, y: bounds.maxY - diameter - 3, width: diameter, height: diameter), transform: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func pressed() { pick(space, NSApp.currentEvent?.modifierFlags.contains(.option) == true) }
     override func rightMouseDown(with event: NSEvent) {
+        NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
+    }
+    func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
         let rename = NSMenuItem(title: "重命名 \(space.name)…", action: #selector(renameSpace), keyEquivalent: "")
         rename.target = self; menu.addItem(rename)
+        if let bindingMenu {
+            let item = NSMenuItem(title: "绑定 / 修改绑定", action: nil, keyEquivalent: "")
+            item.submenu = bindingMenu(space)
+            menu.addItem(item)
+        }
         menu.addItem(.separator())
         for layout in SpaceLayout.allCases {
             let item = NSMenuItem(title: layout.menuTitle, action: #selector(changeLayout(_:)), keyEquivalent: "")
@@ -68,7 +113,7 @@ final class SpaceButton: NSButton {
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self; menu.addItem(settings)
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return menu
     }
     @objc private func renameSpace() { pick(space, true) }
     @objc private func changeLayout(_ sender: NSMenuItem) {
@@ -155,6 +200,7 @@ final class SpaceButton: NSButton {
 
 }
 final class SpaceSurface: BarBackground {
+    var selectedSpaceID: Int?
     var barAppearance = Appearance()
     var preferredFramesPerSecond = 60
     private var motion: SelectionMotion?
@@ -214,7 +260,7 @@ final class SpaceSurface: BarBackground {
             let shape = NSBezierPath(roundedRect: rect, xRadius: min((bounds.height - 2) / 2, barAppearance.radius), yRadius: min((bounds.height - 2) / 2, barAppearance.radius))
             let color = barAppearance.inactive.color
             (button.hovered ? color.blended(withFraction: 0.12, of: .white) ?? color : color).setFill(); shape.fill()
-            if button.space.visible && !button.space.focused { barAppearance.text.color.withAlphaComponent(0.65).setStroke(); shape.lineWidth = 1; shape.stroke() }
+            if button.space.visible && button.space.id != selectedSpaceID { barAppearance.text.color.withAlphaComponent(0.65).setStroke(); shape.lineWidth = 1; shape.stroke() }
         }
         if let selectionRect {
             barAppearance.selection.color.setFill()
@@ -228,8 +274,8 @@ final class BarWindow {
     private let scroll = NSScrollView()
     private let content = SpaceSurface()
     private var buttons: [Int: SpaceButton] = [:]
-    init() {
-        panel = BarPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    init(screen: NSScreen) {
+        panel = BarPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false, screen: screen)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.level = .floating; panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.hidesOnDeactivate = false; panel.isMovable = false; panel.title = "SpaceBar"
@@ -237,8 +283,15 @@ final class BarWindow {
         scroll.drawsBackground = false; scroll.hasHorizontalScroller = false
         scroll.documentView = content; background.addSubview(scroll)
     }
-    func render(spaces: [Space], screen: NSScreen, appearance: Appearance, settings: @escaping () -> Void, pick: @escaping (Space, Bool) -> Void, setLayout: @escaping (Space, SpaceLayout) -> Void) {
-        guard !spaces.isEmpty, !spaces.contains(where: { $0.visible && $0.fullscreen }) else { content.stop(); panel.orderOut(nil); return }
+    static func shouldShow(spaces: [Space]) -> Bool {
+        !spaces.isEmpty && !spaces.contains { $0.visible && $0.fullscreen }
+    }
+    func close() {
+        content.stop()
+        panel.close()
+    }
+    func render(spaces: [Space], selectedSpaceID: Int?, attentionSpaceIDs: Set<Int>, screen: NSScreen, appearance: Appearance, settings: @escaping () -> Void, pick: @escaping (Space, Bool) -> Void, setLayout: @escaping (Space, SpaceLayout) -> Void, bindingMenu: ((Space) -> NSMenu)? = nil) {
+        guard Self.shouldShow(spaces: spaces) else { content.stop(); panel.orderOut(nil); return }
         let wasVisible = panel.isVisible
         background.settings = settings; content.settings = settings
         background.layer?.backgroundColor = appearance.background.color.cgColor; background.layer?.cornerRadius = min(appearance.effectiveHeight / 2, appearance.radius)
@@ -262,15 +315,26 @@ final class BarWindow {
             if let existing = buttons[space.id] { button = existing; button.update(space) }
             else { button = SpaceButton(space: space, pick: pick, setLayout: setLayout, settings: settings); buttons[space.id] = button; button.surface = content; content.addSubview(button) }
             button.pick = pick; button.setLayout = setLayout; button.settings = settings
+            button.bindingMenu = bindingMenu
             button.frame = NSRect(x: x, y: 0, width: max(48, appearance.fontSize * 3, natural[i] * scale), height: itemHeight)
+            button.setAttention(attentionSpaceIDs.contains(space.id))
             x += button.frame.width + 4
         }
         content.frame = NSRect(x: 0, y: 0, width: max(width - 8, x - 4), height: itemHeight)
-        let focus = spaces.first(where: \.focused).flatMap { buttons[$0.id] }
-        content.select(focus?.frame.insetBy(dx: 0.5, dy: 1), animated: wasVisible)
-        if let visible = spaces.first(where: \.visible).flatMap({ buttons[$0.id] }) { content.scrollToVisible(visible.frame) }
+        updateSelection(spaceID: selectedSpaceID, animated: wasVisible)
+        if let visible = (selectedSpaceID.flatMap { buttons[$0] } ?? spaces.first(where: \.visible).flatMap({ buttons[$0.id] })) { content.scrollToVisible(visible.frame) }
         let topInset = max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
         panel.setFrame(NSRect(x: screen.frame.midX - width / 2, y: screen.frame.maxY - topInset - appearance.topOffset - height, width: width, height: height), display: true)
-        panel.orderFrontRegardless()
+        if !wasVisible { panel.orderFrontRegardless() }
+    }
+    // Input feedback only retargets the existing animation. No layout, yabai
+    // query, window repositioning or all-Spaces membership work on this path.
+    func updateSelection(spaceID: Int?, animated: Bool = true) {
+        let changed = [content.selectedSpaceID, spaceID].compactMap { $0 }.compactMap { buttons[$0] }
+        if content.selectedSpaceID != spaceID { changed.forEach { content.invalidateBackground(of: $0) } }
+        content.selectedSpaceID = spaceID
+        let button = spaceID.flatMap { buttons[$0] }
+        content.select(button?.frame.insetBy(dx: 0.5, dy: 1), animated: animated)
+        if let button { content.scrollToVisible(button.frame) }
     }
 }

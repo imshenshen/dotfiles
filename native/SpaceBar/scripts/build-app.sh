@@ -6,6 +6,8 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/swift-cache"
 swift build -c release --disable-sandbox
 app="$PWD/dist/SpaceBar.app"
 mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/Resources"
+printf '1\n' > "$app/Contents/Resources/focus-protocol-v1"
 cp .build/release/SpaceBar "$app/Contents/MacOS/SpaceBar"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -22,5 +24,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+spacebar_build_hash=$(shasum -a 256 "$app/Contents/MacOS/SpaceBar" | cut -d ' ' -f 1)
+/usr/libexec/PlistBuddy -c "Add :SpaceBarBuildSHA string $spacebar_build_hash" "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 printf '%s\n' "$app"

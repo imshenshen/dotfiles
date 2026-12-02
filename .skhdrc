@@ -89,19 +89,19 @@ shift + alt - t : sh $XDG_CONFIG_HOME/yabai/toggle_float.sh
 alt - f : sh $XDG_CONFIG_HOME/yabai/toggle_float.sh
 shift + alt - p : yabai -m window --toggle sticky --toggle pip
 
-# Spaces:  Alt + [NUM]
-alt - 1 : yabai -m space --focus 1
-alt - 2 : yabai -m space --focus 2
-alt - 3 : yabai -m space --focus 3
-alt - 4 : yabai -m space --focus 4
-alt - 5 : yabai -m space --focus 5
-alt - 6 : yabai -m space --focus 6
-alt - 7 : yabai -m space --focus 7
-alt - 8 : yabai -m space --focus 8
-alt - 9 : yabai -m space --focus 9
-alt - 0 : yabai -m space --focus recent
-alt - z : yabai -m display --focus prev
-alt - b : yabai -m display --focus next
+# Spaces: notify SpaceBar immediately, then execute the original yabai command
+alt - 1 : "$HOME/.config/yabai/spacebar-focus.sh" 1
+alt - 2 : "$HOME/.config/yabai/spacebar-focus.sh" 2
+alt - 3 : "$HOME/.config/yabai/spacebar-focus.sh" 3
+alt - 4 : "$HOME/.config/yabai/spacebar-focus.sh" 4
+alt - 5 : "$HOME/.config/yabai/spacebar-focus.sh" 5
+alt - 6 : "$HOME/.config/yabai/spacebar-focus.sh" 6
+alt - 7 : "$HOME/.config/yabai/spacebar-focus.sh" 7
+alt - 8 : "$HOME/.config/yabai/spacebar-focus.sh" 8
+alt - 9 : "$HOME/.config/yabai/spacebar-focus.sh" 9
+alt - 0 : "$HOME/.config/yabai/spacebar-focus.sh" recent
+alt - z : "$HOME/.config/yabai/spacebar-focus.sh" --display prev
+alt - b : "$HOME/.config/yabai/spacebar-focus.sh" --display next
 #alt - 9 : sh $XDG_CONFIG_HOME/yabai/space_cycle_prev.sh
 #alt - 0 : sh $XDG_CONFIG_HOME/yabai/space_cycle_next.sh
 alt - c : yabai -m window --toggle chatgpt || open -a "ChatGPT"
@@ -132,15 +132,15 @@ shift + cmd + alt - 7 : yabai -m window --space  7
 shift + cmd + alt - 8 : yabai -m window --space  8
 shift + cmd + alt - 9 : yabai -m window --space  9
 
-shift + alt - 1 : yabai -m window --space  1 --focus
-shift + alt - 2 : yabai -m window --space  2 --focus
-shift + alt - 3 : yabai -m window --space  3 --focus
-shift + alt - 4 : yabai -m window --space  4 --focus
-shift + alt - 5 : yabai -m window --space  5 --focus
-shift + alt - 6 : yabai -m window --space  6 --focus
-shift + alt - 7 : yabai -m window --space  7 --focus
-shift + alt - 8 : yabai -m window --space  8 --focus
-shift + alt - 9 : yabai -m window --space  9 --focus
+shift + alt - 1 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 1
+shift + alt - 2 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 2
+shift + alt - 3 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 3
+shift + alt - 4 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 4
+shift + alt - 5 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 5
+shift + alt - 6 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 6
+shift + alt - 7 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 7
+shift + alt - 8 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 8
+shift + alt - 9 : "$HOME/.config/yabai/spacebar-focus.sh" --move-window 9
 
 # Reset Space margin
 alt - r : sh $XDG_CONFIG_HOME/yabai/configSpace.sh

@@ -25,6 +25,7 @@ struct Appearance: Codable, Equatable {
     var radius: Double = 13
     var speed: Double = 1
     var animation = true
+    var showMenuBarIcon = false
     var topOffset: Double = 8
     var height: Double = 26
     var fontSize: Double = 11
@@ -32,7 +33,7 @@ struct Appearance: Codable, Equatable {
     var effectiveHeight: Double { max(height, minimumHeight) }
     init() {}
     enum CodingKeys: String, CodingKey {
-        case background, inactive, selection, text, selectedText, radius, speed, animation, topOffset, height, fontSize
+        case background, inactive, selection, text, selectedText, radius, speed, animation, showMenuBarIcon, topOffset, height, fontSize
     }
     init(from decoder: Decoder) throws {
         self.init()
@@ -45,6 +46,7 @@ struct Appearance: Codable, Equatable {
         radius = try c.decodeIfPresent(Double.self, forKey: .radius) ?? radius
         speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? speed
         animation = try c.decodeIfPresent(Bool.self, forKey: .animation) ?? animation
+        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? showMenuBarIcon
         topOffset = try c.decodeIfPresent(Double.self, forKey: .topOffset) ?? topOffset
         height = min(64, max(22, try c.decodeIfPresent(Double.self, forKey: .height) ?? height))
         fontSize = min(24, max(9, try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize))

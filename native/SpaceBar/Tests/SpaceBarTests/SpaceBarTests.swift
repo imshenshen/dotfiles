@@ -40,4 +40,26 @@ final class SpaceBarTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("spacebar-test-missing-directory"))
         }
     }
+    func testCodexProjectStateUsesAssignmentThenLongestMatchingRoot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("state.json")
+        let json = #"""
+        {
+          "selected-project":{"type":"local","projectId":"dotfiles"},
+          "local-projects":{
+            "home":{"id":"home","rootPaths":["/Users/test"]},
+            "dotfiles":{"id":"dotfiles","rootPaths":["/Users/test/.dotfiles"]}
+          },
+          "thread-project-assignments":{"assigned":{"projectId":"home"}}
+        }
+        """#
+        try Data(json.utf8).write(to: file)
+        let state = try CodexProjectState.load(from: file)
+        XCTAssertEqual(state.selectedProjectID, "dotfiles")
+        XCTAssertEqual(state.projectID(threadID: "assigned", cwd: "/Users/test/.dotfiles"), "home")
+        XCTAssertEqual(state.projectID(threadID: "other", cwd: "/Users/test/.dotfiles/native"), "dotfiles")
+        XCTAssertNil(state.projectID(threadID: "other", cwd: "/private/tmp"))
+    }
 }
